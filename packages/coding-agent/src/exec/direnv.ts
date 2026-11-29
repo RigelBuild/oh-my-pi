@@ -226,22 +226,38 @@ async function runDirenv(
 	const abortSignal = signal
 		? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
 		: AbortSignal.timeout(timeoutMs);
+	const detached = process.platform !== "win32";
 	const proc = Bun.spawn([bin, ...args], {
 		cwd,
 		env,
 		stdout: "pipe",
 		stderr: "pipe",
+		detached,
 		signal: abortSignal,
 	});
-	// Drain stdout AND stderr concurrently: a cold `use devenv`/Nix load emits
-	// enough diagnostics to fill the stderr pipe and block the child forever if
-	// only stdout is read (it would then wait out `timeoutMs`).
-	const [stdout, stderr] = await Promise.all([
-		new Response(proc.stdout as ReadableStream<Uint8Array>).text(),
-		new Response(proc.stderr as ReadableStream<Uint8Array>).text(),
-	]);
-	const exitCode = await proc.exited;
-	return { exitCode, stdout, stderr };
+	// A detached POSIX child leads its own process group. Kill the group on
+	// cancellation so descendants cannot retain pipes or other connections.
+	const stopGroup = () => {
+		if (!detached || !Number.isInteger(proc.pid) || proc.pid <= 1) return;
+		try {
+			process.kill(-proc.pid, "SIGKILL");
+		} catch {
+			// The group may have exited before cancellation.
+		}
+	};
+	if (abortSignal.aborted) stopGroup();
+	else abortSignal.addEventListener("abort", stopGroup, { once: true });
+	try {
+		// Drain both pipes concurrently to avoid blocking on verbose exports.
+		const [stdout, stderr] = await Promise.all([
+			new Response(proc.stdout as ReadableStream<Uint8Array>).text(),
+			new Response(proc.stderr as ReadableStream<Uint8Array>).text(),
+		]);
+		const exitCode = await proc.exited;
+		return { exitCode, stdout, stderr };
+	} finally {
+		abortSignal.removeEventListener("abort", stopGroup);
+	}
 }
 
 function applyExportDiff(env: Record<string, string>, diff: DirenvExportDiff): Record<string, string> {
