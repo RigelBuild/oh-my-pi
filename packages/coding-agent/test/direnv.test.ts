@@ -158,6 +158,7 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 			const unrelated = Bun.spawn(["/bin/sh", "-c", "exec sleep 30"], {
 				stdout: "ignore",
 				stderr: "ignore",
+				detached: true,
 			});
 			const pidFile = path.join(root, "child.pid");
 			const controller = new AbortController();
@@ -188,7 +189,7 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 				).catch(() => false);
 				expect(socketClosed, `socket did not close; stages: ${stages.join(", ")}`).toBe(true);
 				expect(await bounded(load, "direnv load")).toBeNull();
-				expect(unrelated.exitCode).toBeNull();
+				expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
 			} finally {
 				controller.abort();
 				if (!socketClosed) {
