@@ -68,6 +68,16 @@ const ENVRC_CACHE_TTL_MS = 5_000;
 // A stat-guard hit within this window of the last direnv export/verification
 // reuses the cached diff without forking `direnv export json` again.
 const DIRENV_WARM_TTL_MS = 5_000;
+// A failed or timed-out evaluation is not retried for this window while the
+// `.envrc` keeps its mtime, so each command does not re-run a hung devenv.
+const DIRENV_FAILURE_TTL_MS = 30_000;
+
+// Keyed on the `.envrc` path. `timeoutMs` is the budget the failure ran under,
+// so a call with a larger budget evaluates again.
+const failureCache = new Map<string, { mtimeNs: bigint; timeoutMs: number; atMs: number }>();
+
+/** An evaluation that failed or timed out, as opposed to one that loaded nothing. */
+const FAILED = Symbol("direnv-failed");
 
 interface DirenvWatch {
 	path: string;
@@ -160,6 +170,7 @@ export function cleanSpawnEnvForTests(): Record<string, string> {
 export function clearDirenvCachesForTests(): void {
 	envrcCache.clear();
 	exportCache.clear();
+	failureCache.clear();
 	cleanSpawnEnvCache = undefined;
 }
 
@@ -266,14 +277,14 @@ function applyExportDiff(env: Record<string, string>, diff: DirenvExportDiff): R
 	return loaded;
 }
 
-/** Run `direnv export json` from `env`; null when the `.envrc` is blocked or the export fails. */
+/** Run `direnv export json` from `env`; `"blocked"` for a not-allowed `.envrc`, {@link FAILED} when the export fails. */
 async function exportDirenv(
 	bin: string,
 	dir: string,
 	timeoutMs: number,
 	env: Record<string, string>,
 	signal?: AbortSignal,
-): Promise<DirenvExportDiff | null> {
+): Promise<DirenvExportDiff | "blocked" | typeof FAILED> {
 	const { exitCode, stdout, stderr } = await runDirenv(bin, ["export", "json"], dir, timeoutMs, env, signal);
 	const blocked = stderr.includes("is blocked");
 	if (exitCode === 0 && !blocked) return parseDirenvExport(stdout);
@@ -281,10 +292,10 @@ async function exportDirenv(
 	// out by never running `direnv allow`), not an error worth warning on.
 	if (blocked) {
 		logger.debug("direnv .envrc not allowed; skipping", { dir });
-	} else {
-		logger.warn("direnv export failed", { dir, exitCode });
+		return "blocked";
 	}
-	return null;
+	logger.warn("direnv export failed", { dir, exitCode });
+	return FAILED;
 }
 
 /**
@@ -332,6 +343,10 @@ async function direnvDenied(
  * revoked allow or an input the stat guard missed never leaves the result
  * relative to stale direnv state. The returned diff is always relative to the
  * clean process environment.
+ *
+ * A failed or timed-out evaluation returns `null` and is not retried for
+ * {@link DIRENV_FAILURE_TTL_MS} while the `.envrc` keeps its mtime and the
+ * budget is no larger. A caller abort is not cached; a success clears the entry.
  */
 export async function loadDirenvEnv(
 	cwd: string,
@@ -347,6 +362,25 @@ export async function loadDirenvEnv(
 	const base = cleanSpawnEnv();
 	// Captured before the export so an edit made while it runs invalidates the entry.
 	const envrcStat = await fs.stat(envrcPath, { bigint: true }).catch(() => null);
+	const failed = failureCache.get(envrcPath);
+	if (
+		failed &&
+		envrcStat &&
+		failed.mtimeNs === envrcStat.mtimeNs &&
+		timeoutMs <= failed.timeoutMs &&
+		Date.now() - failed.atMs < DIRENV_FAILURE_TTL_MS
+	) {
+		return null;
+	}
+	failureCache.delete(envrcPath);
+	// A caller abort says nothing about the `.envrc`, so only other failures are cached.
+	const recordFailure = (): null => {
+		if (envrcStat && !opts?.signal?.aborted) {
+			if (failureCache.size >= ENVRC_CACHE_MAX) failureCache.clear();
+			failureCache.set(envrcPath, { mtimeNs: envrcStat.mtimeNs, timeoutMs, atMs: Date.now() });
+		}
+		return null;
+	};
 	const cached = exportCache.get(dir);
 	const previous =
 		cached?.base === base &&
@@ -364,7 +398,8 @@ export async function loadDirenvEnv(
 				return previous.diff;
 			}
 			const warm = await exportDirenv(bin, dir, timeoutMs, previous.loaded, opts?.signal);
-			if (!warm) return null;
+			if (warm === FAILED) return recordFailure();
+			if (warm === "blocked") return null;
 			if (Object.keys(warm.set).length === 0 && warm.unset.length === 0) {
 				previous.verifiedAtMs = Date.now();
 				exportCache.set(dir, previous);
@@ -372,7 +407,8 @@ export async function loadDirenvEnv(
 			}
 		}
 		const diff = await exportDirenv(bin, dir, timeoutMs, base, opts?.signal);
-		if (!diff) return null;
+		if (diff === FAILED) return recordFailure();
+		if (diff === "blocked") return null;
 		if (
 			diff.unset.length === 0 &&
 			Object.keys(diff.set).every(name => name.startsWith("DIRENV_")) &&
@@ -402,6 +438,6 @@ export async function loadDirenvEnv(
 		return diff;
 	} catch (err) {
 		logger.warn("direnv load failed", { dir, error: err instanceof Error ? err.message : String(err) });
-		return null;
+		return recordFailure();
 	}
 }

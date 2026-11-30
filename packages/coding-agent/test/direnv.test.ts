@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { applyDirenvPreflight, executeBash } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
@@ -393,6 +393,114 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 			else Bun.env.PI_CACHE_REMOVED = removed;
 		}
 	});
+
+	it("evaluates a failing .envrc once per window while commands run without exports", async () => {
+		const root = tmp();
+		const envrc = path.join(root, ".envrc");
+		const runs = path.join(root, "runs");
+		await Bun.write(envrc, 'printf "x" >> runs\nexport PI_FAIL_CACHE=leaked\nexit 1\n');
+		await allowEnvrc(root);
+		const callerEnv = { FOO: "bar" };
+		for (let i = 0; i < 3; i++) {
+			const { command, env } = await applyDirenvPreflight("noop", root, { callerEnv, direnvSetting: "auto" });
+			expect(command).toBe("noop");
+			expect(env).toBe(callerEnv);
+		}
+		expect(await Bun.file(runs).text()).toBe("x");
+
+		// Once the window passes, the unchanged .envrc is evaluated again.
+		setSystemTime(new Date(Date.now() + 31_000));
+		try {
+			expect(await loadDirenvEnv(root)).toBeNull();
+			expect(await loadDirenvEnv(root)).toBeNull();
+		} finally {
+			setSystemTime();
+		}
+		expect(await Bun.file(runs).text()).toBe("xx");
+	});
+
+	it("re-evaluates a failed .envrc inside the window once it changes", async () => {
+		const root = tmp();
+		const envrc = path.join(root, ".envrc");
+		const runs = path.join(root, "runs");
+		await Bun.write(envrc, 'printf "x" >> runs\nexit 1\n');
+		await allowEnvrc(root);
+		expect(await loadDirenvEnv(root)).toBeNull();
+		expect(await Bun.file(runs).text()).toBe("x");
+
+		await Bun.write(envrc, 'printf "x" >> runs\nexport PI_FAIL_CACHE=fixed\n');
+		await allowEnvrc(root);
+		expect((await loadDirenvEnv(root))?.set.PI_FAIL_CACHE).toBe("fixed");
+		expect(await Bun.file(runs).text()).toBe("xx");
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"caches a timed-out evaluation",
+		async () => {
+			// The direnv timeout kills a real subprocess, so fake timers cannot drive it.
+			const root = tmp();
+			await Bun.write(path.join(root, ".envrc"), 'printf "x" >> runs\nsleep 30\n');
+			await allowEnvrc(root);
+			expect(await loadDirenvEnv(root, { timeoutMs: 1_000 })).toBeNull();
+			expect(await loadDirenvEnv(root, { timeoutMs: 1_000 })).toBeNull();
+			expect(await Bun.file(path.join(root, "runs")).text()).toBe("x");
+		},
+		15_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"does not cache an evaluation the caller aborted",
+		async () => {
+			const root = tmp();
+			const runs = path.join(root, "runs");
+			const started = Promise.withResolvers<void>();
+			const server = Bun.listen({
+				hostname: "127.0.0.1",
+				port: 0,
+				socket: { open: () => started.resolve(), data() {} },
+			});
+			try {
+				// The connection tells the test the evaluation is running before it aborts.
+				await Bun.write(
+					path.join(root, ".envrc"),
+					`printf "x" >> runs\nexec 3<>/dev/tcp/127.0.0.1/${server.port}\nsleep 30\n`,
+				);
+				await allowEnvrc(root);
+				const controller = new AbortController();
+				const load = loadDirenvEnv(root, { timeoutMs: 30_000, signal: controller.signal });
+				await started.promise;
+				controller.abort();
+				expect(await load).toBeNull();
+				expect(await loadDirenvEnv(root, { timeoutMs: 1_000 })).toBeNull();
+				expect(await Bun.file(runs).text()).toBe("xx");
+			} finally {
+				server.stop(true);
+			}
+		},
+		15_000,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"re-evaluates for a caller with a larger budget than the cached failure",
+		async () => {
+			const root = tmp();
+			const runs = path.join(root, "runs");
+			await Bun.write(path.join(root, ".envrc"), 'printf "x" >> runs\nsleep 30\n');
+			await allowEnvrc(root);
+			// applyDirenvPreflight clamps the full budget to the caller's deadline.
+			const preflight = (callerTimeoutMs: number) =>
+				applyDirenvPreflight("noop", root, { direnvSetting: "auto", timeoutMs: 30_000, callerTimeoutMs });
+			expect((await preflight(1_000)).env).toBeUndefined();
+			expect(await Bun.file(runs).text()).toBe("x");
+			expect((await preflight(1_500)).env).toBeUndefined();
+			expect(await Bun.file(runs).text()).toBe("xx");
+			// The failure under 1500 ms also covers any smaller budget.
+			expect((await preflight(1_000)).env).toBeUndefined();
+			expect((await preflight(1_500)).env).toBeUndefined();
+			expect(await Bun.file(runs).text()).toBe("xx");
+		},
+		20_000,
+	);
 });
 
 describe.skipIf(!hasDirenv)("bash executor direnv wiring (end-to-end)", () => {
