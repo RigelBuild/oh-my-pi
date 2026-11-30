@@ -11,6 +11,7 @@
 - Disconnecting a disassembler database now reports it as not connected at once, so a closed reference fails with the reopen hint instead of a host-exited error.
 - Empty advisory identity fields no longer prevent a plain `agent://` message from reaching its recipient.
 - A timed-out or cancelled direnv evaluation now ends its whole process group, so a Nix daemon connection it opened closes instead of outliving the timeout.
+- A failed or timed-out direnv evaluation is no longer re-run on every command for 30 seconds; commands run without its exports until the `.envrc` changes, a call asks for a longer timeout, or the window ends.
 
 ## [18.22.2] - 2026-11-18
 

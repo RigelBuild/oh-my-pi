@@ -178,6 +178,8 @@ Unless `bash.direnv` is `"off"`, preflight attempts to load the cwd's direnv/dev
 
 Successful exports retain their loaded environment and `DIRENV_*` state per `.envrc` directory. Each call still runs `direnv export json` to check direnv's watched inputs and authorization state, but an unchanged environment avoids re-running `.envrc` and devenv setup. OMP returns the complete diff relative to its process environment. A change to that process environment, or to the nanosecond timestamp, size, or existence of the `.envrc` or any direnv-watched path (including direnv's allow/deny files), restarts the load from a clean baseline; so does a warm export that reports any change. This cache does not modify OMP's process environment.
 
+A failed or timed-out export is not retried for 30 seconds with the same or a smaller `bash.direnvLoadTimeoutMs`, unless the `.envrc` mtime changes. A call with a larger budget re-runs the export at once. Until then, commands run without the direnv environment and no `direnv export json` is spawned.
+
 If the selected shell includes `bash`, it attempts `getOrCreateSnapshot()`:
 
 - snapshot captures aliases/functions/options from user rc,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:test";
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -542,6 +542,97 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 			if (removed === undefined) delete Bun.env.PI_CACHE_REMOVED;
 			else Bun.env.PI_CACHE_REMOVED = removed;
 		}
+	});
+
+	it("does not re-run a failed .envrc export until the failure ages out", async () => {
+		const root = tmp();
+		const envrc = path.join(root, ".envrc");
+		const runs = path.join(root, "runs");
+		await Bun.write(envrc, 'printf "x" >> runs\nexit 1\n');
+		await allowEnvrc(root);
+		try {
+			const callerEnv = { FOO: "bar" };
+			expect(await loadDirenvEnv(root)).toBeNull();
+			expect(await loadDirenvEnv(root)).toBeNull();
+			// A consumer runs its command with the caller env, without the failed export.
+			const preflight = await applyDirenvPreflight("run", root, { callerEnv, direnvSetting: "auto" });
+			expect(preflight.command).toBe("run");
+			expect(preflight.env).toBe(callerEnv);
+			expect(await Bun.file(runs).text()).toBe("x");
+
+			setSystemTime(new Date(Date.now() + 31_000));
+			expect(await loadDirenvEnv(root)).toBeNull();
+			expect(await Bun.file(runs).text()).toBe("xx");
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	it("retries a failed .envrc export as soon as the .envrc changes", async () => {
+		const root = tmp();
+		const envrc = path.join(root, ".envrc");
+		// Pin the first mtime in the past: the cache keys on the mtime, so the edit below must visibly change it.
+		const first = new Date(Date.now() - 60_000);
+		await Bun.write(envrc, "exit 1\n");
+		await fs.utimes(envrc, first, first);
+		await allowEnvrc(root);
+		expect(await loadDirenvEnv(root)).toBeNull();
+
+		await Bun.write(envrc, "export DIRENV_FAIL_RETRY=ok\n");
+		const second = new Date(first.getTime() + 1_000);
+		await fs.utimes(envrc, second, second);
+		await allowEnvrc(root);
+		expect((await loadDirenvEnv(root))?.set.DIRENV_FAIL_RETRY).toBe("ok");
+	});
+
+	it("does not re-run a timed-out .envrc export inside the failure window", async () => {
+		const root = tmp();
+		const runs = path.join(root, "runs");
+		await Bun.write(path.join(root, ".envrc"), 'printf "x" >> runs\nsleep 10\n');
+		await allowEnvrc(root);
+		expect(await loadDirenvEnv(root, { timeoutMs: 3_000 })).toBeNull();
+		expect(await Bun.file(runs).text()).toBe("x");
+		expect(await loadDirenvEnv(root, { timeoutMs: 3_000 })).toBeNull();
+		expect(await Bun.file(runs).text()).toBe("x");
+	}, 15_000);
+
+	it("re-runs a .envrc export after the caller aborts it mid-export", async () => {
+		const root = tmp();
+		const runs = path.join(root, "runs");
+		await Bun.write(path.join(root, ".envrc"), 'printf "x" >> runs\nsleep 10\n');
+		await allowEnvrc(root);
+		// Watch before the load starts, so the first append to `runs` is never missed.
+		const exportStarted = Promise.withResolvers<void>();
+		const watcher = fsSync.watch(root, (_event, filename) => {
+			if (filename?.toString() === "runs") exportStarted.resolve();
+		});
+		const controller = new AbortController();
+		try {
+			const aborted = loadDirenvEnv(root, { signal: controller.signal });
+			await exportStarted.promise;
+			controller.abort();
+			expect(await aborted).toBeNull();
+		} finally {
+			watcher.close();
+		}
+		// An aborted export is not a failure, so the next call without a signal runs it again.
+		await loadDirenvEnv(root);
+		expect(await Bun.file(runs).text()).toBe("xx");
+	}, 30_000);
+
+	it("re-runs a failure cached at a short timeout when a later call has a larger budget", async () => {
+		const root = tmp();
+		const runs = path.join(root, "runs");
+		await Bun.write(path.join(root, ".envrc"), 'printf "x" >> runs\nexit 1\n');
+		await allowEnvrc(root);
+		expect(await loadDirenvEnv(root, { timeoutMs: 3_000 })).toBeNull();
+		expect(await Bun.file(runs).text()).toBe("x");
+		// A larger budget may succeed where the short one failed, so the export runs again.
+		expect(await loadDirenvEnv(root, { timeoutMs: 30_000 })).toBeNull();
+		expect(await Bun.file(runs).text()).toBe("xx");
+		// A smaller or equal budget than the last failed run is still served from the cache.
+		expect(await loadDirenvEnv(root, { timeoutMs: 3_000 })).toBeNull();
+		expect(await Bun.file(runs).text()).toBe("xx");
 	});
 });
 
