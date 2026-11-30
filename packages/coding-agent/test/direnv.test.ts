@@ -120,6 +120,95 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 			else Bun.env[key] = value;
 		}
 	});
+	it.skipIf(process.platform === "win32")(
+		"terminates only the timed-out evaluation process group",
+		async () => {
+			const root = tmp();
+			const connected = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			const stages: string[] = [];
+			// This integration test exercises real subprocesses and sockets; fake timers cannot bound them.
+			async function bounded<T>(operation: PromiseLike<T>, stage: string, timeoutMs = 3_000): Promise<T> {
+				const timeout = Promise.withResolvers<never>();
+				const timer = setTimeout(
+					() => timeout.reject(new Error(`Timed out waiting for ${stage}; stages: ${stages.join(", ")}`)),
+					timeoutMs,
+				);
+				try {
+					return await Promise.race([operation, timeout.promise]);
+				} finally {
+					clearTimeout(timer);
+				}
+			}
+			const server = Bun.listen({
+				hostname: "127.0.0.1",
+				port: 0,
+				socket: {
+					open: () => {
+						stages.push("accepted");
+						connected.resolve();
+					},
+					close: () => {
+						stages.push("closed");
+						closed.resolve();
+					},
+					data() {},
+				},
+			});
+			const unrelated = Bun.spawn(["/bin/sh", "-c", "exec sleep 30"], {
+				stdout: "ignore",
+				stderr: "ignore",
+				detached: true,
+			});
+			const pidFile = path.join(root, "child.pid");
+			const controller = new AbortController();
+			let socketClosed = false;
+			try {
+				// The child owns a socket but does not hold direnv's output pipes.
+				await bounded(
+					Bun.write(
+						path.join(root, ".envrc"),
+						`bash -c 'echo $$ > "$1"; trap "" TERM; exec 3<>/dev/tcp/127.0.0.1/$2; read -r <&3' _ "${pidFile}" ${server.port} </dev/null >/dev/null 2>&1 &\nwait\n`,
+					),
+					"writing fixture",
+				);
+				await bounded(allowEnvrc(root), "allowing fixture");
+				const load = loadDirenvEnv(root, { timeoutMs: 30_000, signal: controller.signal });
+				// Attach a rejection handler even if the socket-close assertion fails first.
+				void load.catch(() => {});
+				expect(
+					await bounded(Promise.race([connected.promise.then(() => true), load.then(() => false)]), "connection"),
+				).toBe(true);
+				// Abort only after the child owns the socket, then check close before awaiting load.
+				stages.push("abort");
+				controller.abort();
+				socketClosed = await bounded(
+					closed.promise.then(() => true),
+					"socket close",
+					1_000,
+				).catch(() => false);
+				expect(socketClosed, `socket did not close; stages: ${stages.join(", ")}`).toBe(true);
+				expect(await bounded(load, "direnv load")).toBeNull();
+				expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
+			} finally {
+				controller.abort();
+				if (!socketClosed) {
+					const pid = Number(await bounded(Bun.file(pidFile).text(), "reading fixture pid").catch(() => ""));
+					if (Number.isInteger(pid) && pid > 1) {
+						try {
+							process.kill(pid, "SIGKILL");
+						} catch {
+							// The fixture may have already exited.
+						}
+					}
+				}
+				server.stop(true);
+				if (unrelated.exitCode === null) unrelated.kill();
+				await bounded(unrelated.exited, "unrelated fixture exit");
+			}
+		},
+		25_000,
+	);
 
 	it("returns null for an .envrc the user has not allowed (never auto-allows)", async () => {
 		// The security contract: an untrusted `.envrc` is NEVER executed. A
