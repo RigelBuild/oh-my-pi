@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { applyDirenvPreflight, executeBash } from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
@@ -14,6 +15,7 @@ import { $which, TempDir } from "@oh-my-pi/pi-utils";
 /** Real-direnv cases need the binary on PATH; skip cleanly when it's absent so
  *  the graceful-degradation code path (returns `null`) isn't asserted against. */
 const hasDirenv = $which("direnv") !== null;
+const hasFlock = $which("flock") !== null;
 
 const tmpDirs: TempDir[] = [];
 function tmp(): string {
@@ -208,6 +210,154 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 			}
 		},
 		25_000,
+	);
+
+	it.skipIf(process.platform === "win32" || !hasFlock)(
+		"releases a descendant-held flock lock when a real direnv load times out",
+		async () => {
+			const root = tmp();
+			const lockPath = path.join(root, "timeout.lock");
+			const readyPath = path.join(root, "lock-held");
+			const startedPath = path.join(root, "envrc-started");
+			const shellPidPath = path.join(root, "shell.pid");
+			const wrapperPidPath = path.join(root, "wrapper.pid");
+			const holderPidPath = path.join(root, "holder.pid");
+			// Wall-clock budget: direnv's AbortSignal.timeout needs real child processes, not fake timers.
+			const timeoutMs = 3_000;
+			const started = Promise.withResolvers<void>();
+			const held = Promise.withResolvers<void>();
+			const stages: string[] = [];
+			const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+			// Real subprocesses and OS locks: fake timers cannot bound them, so each wait gets a watchdog.
+			async function bounded<T>(operation: PromiseLike<T>, stage: string, limitMs = 2_000): Promise<T> {
+				const timeout = Promise.withResolvers<never>();
+				const timer = setTimeout(
+					() => timeout.reject(new Error(`Timed out waiting for ${stage}; stages: ${stages.join(", ")}`)),
+					limitMs,
+				);
+				try {
+					return await Promise.race([operation, timeout.promise]);
+				} finally {
+					clearTimeout(timer);
+				}
+			}
+			// True when this probe acquired the lock, i.e. no other process holds it.
+			async function flockAcquirable(waitArgs: string[], limitMs: number): Promise<boolean> {
+				const probe = Bun.spawn(["flock", "-x", ...waitArgs, lockPath, "true"], {
+					stdout: "ignore",
+					stderr: "ignore",
+				});
+				try {
+					return (await bounded(probe.exited, "flock probe", limitMs)) === 0;
+				} finally {
+					if (probe.exitCode === null) {
+						probe.kill();
+						await bounded(probe.exited, "flock probe cleanup").catch(() => {});
+					}
+				}
+			}
+			// Signal only a PID this fixture wrote; a missing file or an exited process is a no-op.
+			async function killFixturePid(pidPath: string, stage: string): Promise<void> {
+				const pid = Number(
+					await bounded(
+						Bun.file(pidPath)
+							.text()
+							.catch(() => ""),
+						stage,
+					),
+				);
+				if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return;
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// The fixture process already exited.
+				}
+			}
+			const watcher = fsSync.watch(root, (_event, filename) => {
+				if (filename?.toString() === path.basename(startedPath)) {
+					stages.push("envrc-started");
+					started.resolve();
+				} else if (filename?.toString() === path.basename(readyPath)) {
+					stages.push("lock-held");
+					held.resolve();
+				}
+			});
+			watcher.once("error", error => {
+				started.reject(error);
+				held.reject(error);
+			});
+			let load: Promise<unknown> | undefined;
+			try {
+				// Mark .envrc entry before flock so failures distinguish setup from lock contention.
+				// `exec sleep` makes the recorded PID the process that holds the flock.
+				const holderCommand = [
+					`printf '%s\\n' "$$" > ${quote(holderPidPath)}`,
+					`printf 'held\\n' > ${quote(readyPath)}`,
+					"exec sleep 30",
+				].join("; ");
+				// The flock's stdio goes to /dev/null, so only the rc shell holds direnv's output pipes.
+				await bounded(
+					Bun.write(
+						path.join(root, ".envrc"),
+						[
+							`printf 'started\\n' > ${quote(startedPath)}`,
+							`printf '%s\\n' "$$" > ${quote(shellPidPath)}`,
+							`flock -x ${quote(lockPath)} -c ${quote(holderCommand)} >/dev/null 2>&1 &`,
+							`printf '%s\\n' "$!" > ${quote(wrapperPidPath)}`,
+							"wait",
+							"",
+						].join("\n"),
+					),
+					"writing .envrc fixture",
+				);
+				await bounded(allowEnvrc(root), "allowing .envrc fixture");
+				const startedAt = performance.now();
+				const exportLoad = loadDirenvEnv(root, { timeoutMs });
+				load = exportLoad;
+				void exportLoad.catch(() => {});
+				// Gate on both fixture events so setup failures are distinguishable from flock stalls.
+				await bounded(
+					Promise.race([
+						Promise.all([started.promise, held.promise]),
+						exportLoad.then(() => {
+							throw new Error(
+								`direnv load settled before the fixture acquired flock; stages: ${stages.join(", ")}`,
+							);
+						}),
+					]),
+					"fixture flock acquisition",
+					10_000,
+				);
+				stages.push("timeout");
+				const result = await bounded(exportLoad, "direnv timeout", timeoutMs + 5_000);
+				expect(
+					performance.now() - startedAt,
+					`direnv load returned before the timeout; stages: ${stages.join(", ")}`,
+				).toBeGreaterThanOrEqual(timeoutMs - 100);
+				expect(result, `unexpected direnv load result; stages: ${stages.join(", ")}`).toBeNull();
+				// Bounded wait rather than an instant probe: SIGKILL delivery to the group may still be in flight.
+				const lockAcquirable = await flockAcquirable(["-w", "2"], 4_000);
+				expect(
+					lockAcquirable,
+					`a descendant still holds the flock after timeout; stages: ${stages.join(", ")}`,
+				).toBe(true);
+			} finally {
+				watcher.close();
+				// Kill only while this fixture's flock is still held, i.e. on the failure path.
+				const stillHeld = !(await flockAcquirable(["-n"], 2_000).catch(() => false));
+				if (stillHeld) {
+					await killFixturePid(holderPidPath, "holder pid file");
+					await killFixturePid(wrapperPidPath, "wrapper pid file");
+					await killFixturePid(shellPidPath, "shell pid file");
+				}
+				if (load)
+					await bounded(
+						load.catch(() => {}),
+						"direnv load settle",
+					).catch(() => {});
+			}
+		},
+		30_000,
 	);
 
 	it("returns null for an .envrc the user has not allowed (never auto-allows)", async () => {
