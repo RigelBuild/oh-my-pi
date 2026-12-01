@@ -220,6 +220,18 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 		expect(await loadDirenvEnv(root)).toBeNull();
 	});
 
+	it("re-runs a blocked .envrc after it is allowed within the cache TTL", async () => {
+		const root = tmp();
+		const runs = path.join(root, "runs");
+		await Bun.write(path.join(root, ".envrc"), 'printf "x" >> runs\nexport PI_DIRENV_BLOCKED_CACHE=allowed\n');
+
+		expect(await loadDirenvEnv(root)).toBeNull();
+
+		await allowEnvrc(root);
+		expect((await loadDirenvEnv(root))?.set.PI_DIRENV_BLOCKED_CACHE).toBe("allowed");
+		expect(await Bun.file(runs).text()).toBe("x");
+	});
+
 	it("returns exported vars + PATH additions for an allowed .envrc", async () => {
 		const root = tmp();
 		await fs.mkdir(path.join(root, "bin"), { recursive: true });
