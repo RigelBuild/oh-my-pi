@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -250,34 +250,41 @@ return "done";`,
 		expect(result).toBe("done");
 	});
 
-	test("keeps a completed run's result when its interception cannot be reset", async () => {
-		const invoke = createHost();
-		await invoke({ action: "open", name: "stuck-interception", url: `${baseUrl}/` });
-		const completed = await invoke({
-			action: "run",
-			name: "stuck-interception",
-			code: `await page.setRequestInterception(true);
-${STALL_FETCH_DISABLE}
-return "done";`,
-		});
-		expect(valueOf(completed)).toBe("done");
-		// The result arrives with the reattach and what it reset, not in place of them.
-		const notes = completed.content.flatMap(block => (block.type === "text" ? [block.text] : []));
-		expect(
-			notes.some(
-				note =>
-					note.includes("interception could not be reset after this run") &&
-					note.includes("reattached to a new worker") &&
-					note.includes("tab.route routes"),
-			),
-		).toBe(true);
-		const next = valueOf(
-			await invoke({
+	describe("a completed run whose interception cannot be reset", () => {
+		// The cold tab open is slow on a cold Chromium. It runs here so the test's own budget covers only the run.
+		beforeAll(async () => {
+			const invoke = createHost();
+			await invoke({ action: "open", name: "stuck-interception", url: `${baseUrl}/` });
+		}, 30_000);
+
+		test("keeps a completed run's result when its interception cannot be reset", async () => {
+			const invoke = createHost();
+			const completed = await invoke({
 				action: "run",
 				name: "stuck-interception",
-				code: `return await tab.evaluate(async url => await (await fetch(url)).json(), ${JSON.stringify(`${baseUrl}/api`)})`,
-			}),
-		);
-		expect(next).toEqual({ source: "fixture" });
+				code: `await page.setRequestInterception(true);
+${STALL_FETCH_DISABLE}
+return "done";`,
+			});
+			expect(valueOf(completed)).toBe("done");
+			// The result arrives with the reattach and what it reset, not in place of them.
+			const notes = completed.content.flatMap(block => (block.type === "text" ? [block.text] : []));
+			expect(
+				notes.some(
+					note =>
+						note.includes("interception could not be reset after this run") &&
+						note.includes("reattached to a new worker") &&
+						note.includes("tab.route routes"),
+				),
+			).toBe(true);
+			const next = valueOf(
+				await invoke({
+					action: "run",
+					name: "stuck-interception",
+					code: `return await tab.evaluate(async url => await (await fetch(url)).json(), ${JSON.stringify(`${baseUrl}/api`)})`,
+				}),
+			);
+			expect(next).toEqual({ source: "fixture" });
+		});
 	});
 });
