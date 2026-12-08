@@ -185,6 +185,17 @@ async function findEnvrcCached(startDir: string): Promise<string | null> {
 	return found;
 }
 
+/**
+ * Forget a failed or timed-out evaluation of the `.envrc` that governs `cwd`,
+ * so the next {@link loadDirenvEnv} call evaluates it again instead of waiting
+ * out {@link DIRENV_FAILURE_TTL_MS}. For a caller that learns the cause of the
+ * failure has changed, such as an external URL input that now serves content.
+ */
+export async function invalidateDirenvFailure(cwd: string): Promise<void> {
+	const envrcPath = await findEnvrcCached(cwd);
+	if (envrcPath) failureCache.delete(envrcPath);
+}
+
 /** direnv computes its diff relative to the spawning env; strip any inherited
  *  direnv state so it loads the target `.envrc` from a clean baseline. */
 // Filtered parent-env baseline, versioned against live Bun.env: production
