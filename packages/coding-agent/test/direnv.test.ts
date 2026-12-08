@@ -6,6 +6,7 @@ import {
 	cleanSpawnEnvForTests,
 	clearDirenvCachesForTests,
 	findEnvrc,
+	invalidateDirenvFailure,
 	loadDirenvEnv,
 	parseDirenvExport,
 } from "@oh-my-pi/pi-coding-agent/exec/direnv";
@@ -445,6 +446,44 @@ describe.skipIf(!hasDirenv)("loadDirenvEnv (real direnv, allow-list honored)", (
 		expect((await loadDirenvEnv(root))?.set.PI_FAIL_CACHE).toBe("fixed");
 		expect(await Bun.file(runs).text()).toBe("xx");
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"recovers a failed external URL input once it serves valid content without a watched-file change",
+		async () => {
+			const root = tmp();
+			const runs = path.join(root, "runs");
+			let served = false;
+			let hits = 0;
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch() {
+					hits++;
+					if (!served) return new Response("down", { status: 503 });
+					return new Response("fixed\n", { status: 200 });
+				},
+			});
+			try {
+				const url = `http://127.0.0.1:${server.port}/input`;
+				await Bun.write(
+					path.join(root, ".envrc"),
+					`printf "x" >> runs\nvalue="$(curl -fsS ${url})" || exit 1\nexport PI_URL_INPUT="$value"\n`,
+				);
+				await allowEnvrc(root);
+				expect(await loadDirenvEnv(root)).toBeNull();
+				expect(hits).toBe(1);
+
+				served = true;
+				await invalidateDirenvFailure(root);
+				expect((await loadDirenvEnv(root))?.set.PI_URL_INPUT).toBe("fixed");
+				expect(hits).toBe(2);
+				expect(await Bun.file(runs).text()).toBe("xx");
+			} finally {
+				server.stop(true);
+			}
+		},
+		15_000,
+	);
 
 	it.skipIf(process.platform === "win32")(
 		"caches a timed-out evaluation",
