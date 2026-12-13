@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Broker request metrics name up to six OAuth credential rows for request outcomes; OAuth token and estimated-cost totals stay under `unknown`.
+
 ## [18.22.2] - 2026-11-18
 
 ### Added

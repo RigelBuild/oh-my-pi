@@ -18,15 +18,21 @@ export interface ApiKeyMetricsSizes {
 }
 
 /**
- * Worst-case counters, six gauges for each configured model/window, freshness,
- * and per API-key row credit status plus its observation time.
+ * Counts API-key and OAuth roster counters, collapsed counters, credit status,
+ * API-key credit observations, and configured API-key limit windows.
  */
 export function apiKeySeriesCeiling(sizes: ApiKeyMetricsSizes): number {
-	const rosterCounterSeries = sizes.maxRoster * 8;
+	const apiKeyCounterSeries = sizes.maxRoster * 8;
+	const oauthRequestCounterSeries = sizes.maxRoster * 3;
 	const collapsedCounterSeries = (sizes.providers + 1) * 24;
 	const creditStatusSeries = sizes.maxRoster * 2;
 	const limitsAndFreshness = sizes.maxRoster * sizes.modelClasses * 19;
-	const ceiling = rosterCounterSeries + collapsedCounterSeries + creditStatusSeries + limitsAndFreshness;
+	const ceiling =
+		apiKeyCounterSeries +
+		oauthRequestCounterSeries +
+		collapsedCounterSeries +
+		creditStatusSeries +
+		limitsAndFreshness;
 	if (ceiling > MAX_API_KEY_SERIES) {
 		throw new Error(`worst-case series ceiling ${ceiling} exceeds ${MAX_API_KEY_SERIES}`);
 	}
@@ -168,6 +174,21 @@ export function renderApiKeyMetrics(
 		selectedCredentials.splice(index, 0, credential);
 		if (selectedCredentials.length > config.maxRoster) selectedCredentials.pop();
 	}
+	const selectedOAuthCredentials: (typeof apiKeyCredentials)[number][] = [];
+	for (const credential of apiKeyCredentials) {
+		if (credential.credentialType !== "oauth" || credential.enabled === false || !providers.has(credential.provider))
+			continue;
+		let index = 0;
+		while (index < selectedOAuthCredentials.length) {
+			const selected = selectedOAuthCredentials[index];
+			if (!selected || selected.credentialId > credential.credentialId) break;
+			index += 1;
+		}
+		if (index >= config.maxRoster) continue;
+		selectedOAuthCredentials.splice(index, 0, credential);
+		if (selectedOAuthCredentials.length > config.maxRoster) selectedOAuthCredentials.pop();
+	}
+	const oauthCurrent = new Map(selectedOAuthCredentials.map(credential => [credential.credentialId, credential]));
 	const current = new Map(selectedCredentials.map(credential => [credential.credentialId, credential]));
 	const families: MetricFamily[] = [
 		...COUNTER_METRICS.map(metric => ({ ...metric, type: "counter" as const, samples: [] })),
@@ -214,10 +235,15 @@ export function renderApiKeyMetrics(
 		family.samples.push(sample);
 	};
 
-	// A rostered row's counters take its current provider and class, so retained
-	// totals from an older provider/type spelling cannot add series past the bound.
+	// Current API-key rows retain their labels; OAuth rows are named for requests only.
 	for (const total of totals) {
-		const row = current.get(total.credentialId);
+		const knownType = total.credentialType === "api_key" || total.credentialType === "oauth";
+		const row = knownType
+			? (current.get(total.credentialId) ??
+				(total.credentialType === "oauth" && total.metric.startsWith("requests:")
+					? oauthCurrent.get(total.credentialId)
+					: undefined))
+			: undefined;
 		const account = row ? `credential:${total.credentialId}` : "unknown";
 		const rawProvider = row?.provider ?? total.provider;
 		const provider = providers.has(rawProvider) ? rawProvider : "other";
