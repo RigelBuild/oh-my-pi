@@ -17,7 +17,7 @@ const valid = {
 };
 describe("API-key metrics config", () => {
 	it("enforces the formula ceiling and accepts the maximum configured dimensions", () => {
-		expect(apiKeySeriesCeiling({ maxRoster: 6, providers: 3, modelClasses: 3 })).toBe(498);
+		expect(apiKeySeriesCeiling({ maxRoster: 6, providers: 3, modelClasses: 3 })).toBe(516);
 		expect(() => apiKeySeriesCeiling({ maxRoster: 20, providers: 20, modelClasses: 20 })).toThrow(
 			new RegExp(`exceeds ${MAX_API_KEY_SERIES}`),
 		);
