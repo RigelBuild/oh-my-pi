@@ -303,6 +303,7 @@ import {
 	withoutAgentsMd,
 } from "./system-prompt";
 import type { AgentDefinition } from "./task/types";
+import type { AssignmentMetadata } from "./extensibility/extensions/task-advisory";
 import { refreshAgentDiscovery } from "./task";
 import { AgentOutputManager } from "./task/output-manager";
 import { wrapStreamFnWithProviderConcurrency } from "./task/provider-concurrency";
@@ -728,6 +729,8 @@ export interface CreateAgentSessionOptions {
 	 * of re-deriving tiers from settings.
 	 */
 	resolveServiceTierByFamily?: (model: Model | undefined) => ServiceTierByFamily;
+	/** Host-only assignment context for one child of a task invocation. */
+	resolveTaskAssignmentMetadata?: (toolCallId: string, spawnIndex: number) => AssignmentMetadata | undefined;
 	/** Reapply config-selected model, thinking, and tiers on CLI startup resume or fork; not in-session `/resume`. */
 	reapplyConfig?: boolean;
 	/** Models available for cycling (Ctrl+P in interactive mode) */
@@ -2891,6 +2894,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			get cwd() {
 				return sessionManager.getCwd();
 			},
+			resolveTaskAssignmentMetadata: options.resolveTaskAssignmentMetadata,
 			get costGate() {
 				return currentCostGate();
 			},

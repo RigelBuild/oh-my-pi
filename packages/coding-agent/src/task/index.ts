@@ -1856,6 +1856,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				session: this.session,
 				invocationKind: "task",
 				assignment,
+				assignmentMetadata: this.session.resolveTaskAssignmentMetadata?.(toolCallId, spawnIndex),
 				context,
 				steps: params.steps,
 				agent: params.agent,

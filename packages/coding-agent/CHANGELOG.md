@@ -5,6 +5,7 @@
 ### Added
 
 - Added `ctx.getBackgroundWork()` and the `background_work_changed` event. `jobs` counts running async jobs of every owner on the session's root job manager, and `agents` counts running subagents in the process-wide agent registry that no running job covers, so extensions can react when that count changes. The event fires only on change, and only in the main session; subagent sessions read `ctx.getBackgroundWork()`.
+- Task-advisory snapshots now include host-provided per-task assignment metadata, and completed mutation outcomes and tool-call counts are reported to the parent.
 
 ### Fixed
 

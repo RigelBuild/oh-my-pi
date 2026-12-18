@@ -5,6 +5,7 @@ import type {
 	AdvisoryReceipt,
 	AdvisorySnapshot,
 	AdvisoryState,
+	AssignmentMetadata,
 	AssignmentRef,
 	LocalSignal,
 	TaskAdvisoryEvent,
@@ -33,6 +34,7 @@ export interface AdvisoryMint {
 	parentSessionId: string;
 	parentBranchId?: string;
 	messaging: AdvisoryMessagingSupport;
+	metadata?: AssignmentMetadata;
 }
 export interface AdvisoryRemind {
 	parentSessionId: string;
@@ -224,6 +226,7 @@ export class AdvisoryHub implements AdvisoryHubApi {
 			input.parentSessionId,
 			input.parentBranchId,
 			input.messaging,
+			input.metadata,
 		);
 		const child = this.#attached.get(input.childSessionId);
 		if (child) this.#lineage.attach(child.sessionId, child.instanceId);
@@ -232,8 +235,14 @@ export class AdvisoryHub implements AdvisoryHubApi {
 	mintFollowUp(childSessionId: string, parentAgentId: string): AssignmentRef | undefined {
 		const parentSessionId = this.#agents.get(parentAgentId);
 		if (!parentSessionId) return undefined;
+		const metadata = this.#lineage.metadataOf(childSessionId);
 		const messaging = this.#lineage.messagingOf(childSessionId);
-		return this.mint({ childSessionId, parentSessionId, messaging: messaging ?? { status: "supported" } });
+		return this.mint({
+			childSessionId,
+			parentSessionId,
+			messaging: messaging ?? { status: "supported" },
+			...(metadata ? { metadata } : {}),
+		});
 	}
 	wake(id: string): void {
 		this.#lineage.wake(id);
@@ -255,6 +264,8 @@ export class AdvisoryHub implements AdvisoryHubApi {
 			phase: entry.parkedAt === undefined ? binding.phase : "paused",
 			...values,
 			messaging: binding.messaging,
+			...(binding.metadata?.lane !== undefined ? { lane: binding.metadata.lane } : {}),
+			...(binding.metadata?.issuePriority !== undefined ? { issuePriority: binding.metadata.issuePriority } : {}),
 			localCoverage: {
 				edits: { status: "unavailable", reason: "detector-unregistered" },
 				loops: { status: "unavailable", reason: "detector-unregistered" },
@@ -277,7 +288,23 @@ export class AdvisoryHub implements AdvisoryHubApi {
 		if (!binding || binding.phase !== "running") return;
 		const source = this.#sources.get(id);
 		if (!source || source.assignmentId !== binding.ref.assignmentId) return;
+		const completedBefore = source.source.snapshot(advisoryNow())?.completedToolCalls ?? 0;
 		source.source.accept(event);
+		const completedAfter = source.source.snapshot(advisoryNow())?.completedToolCalls ?? 0;
+		if (
+			completedAfter > completedBefore &&
+			event.kind === "blocked-end" &&
+			event.tool !== undefined &&
+			event.ok !== undefined
+		) {
+			this.#emit(binding.ref.parentSessionId, {
+				type: "mutation-outcome",
+				ref: binding.ref,
+				tool: event.tool,
+				ok: event.ok,
+				...(event.reason ? { reason: event.reason } : {}),
+			});
+		}
 		const snapshot = this.#snapshot(binding);
 		if (!snapshot) return;
 		const signature = JSON.stringify({ ...snapshot, wallMs: 0, unblockedMs: 0 });

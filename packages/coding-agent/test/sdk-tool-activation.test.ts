@@ -26,6 +26,7 @@ import {
 	type ExtensionFactory,
 } from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { VIBE_TOOL_NAMES } from "@oh-my-pi/pi-coding-agent/tools/vibe";
 import { resetYieldTurnState } from "@oh-my-pi/pi-coding-agent/tools/yield";
@@ -121,6 +122,69 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		if (!bundled) throw new Error(`Expected ${provider}/${id} model to exist`);
 		return bundled;
 	};
+	it("passes host task assignment metadata through the SDK TaskTool", async () => {
+		const tempDir = makeTempDir();
+		const resolvedAssignments: Array<{ toolCallId: string; spawnIndex: number }> = [];
+		const dispatched: executorModule.ExecutorOptions[] = [];
+		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+			dispatched.push(options);
+			return {
+				index: options.index,
+				id: options.id,
+				agent: options.agent.name,
+				agentSource: options.agent.source,
+				task: options.task,
+				exitCode: 0,
+				output: "done",
+				stderr: "",
+				truncated: false,
+				durationMs: 1,
+				tokens: 0,
+				requests: 1,
+			};
+		});
+		const { session } = await createAgentSession({
+			...baseOptions(tempDir),
+			settings: Settings.isolated({
+				"async.enabled": false,
+				"task.batch": true,
+				"task.isolation.enabled": false,
+			}),
+			toolNames: ["task"],
+			resolveTaskAssignmentMetadata: (toolCallId, spawnIndex) => {
+				resolvedAssignments.push({ toolCallId, spawnIndex });
+				return { lane: `child-${spawnIndex}`, issuePriority: "high" };
+			},
+		});
+
+		try {
+			const taskTool = session.getToolByName("task");
+			if (!taskTool) throw new Error("Expected SDK task tool");
+			const result = await taskTool.execute("sdk-task-assignment-call", {
+				context: "Inspect both targets.",
+				tasks: [
+					{ agent: "task", name: "First", task: "Inspect the first target.", solutionSpace: "single" },
+					{ agent: "task", name: "Second", task: "Inspect the second target.", solutionSpace: "single" },
+				],
+			});
+
+			expect(result.isError).toBeFalsy();
+			expect(resolvedAssignments.toSorted((a, b) => a.spawnIndex - b.spawnIndex)).toEqual([
+				{ toolCallId: "sdk-task-assignment-call", spawnIndex: 0 },
+				{ toolCallId: "sdk-task-assignment-call", spawnIndex: 1 },
+			]);
+			expect(
+				dispatched
+					.toSorted((a, b) => a.index - b.index)
+					.map(options => ({ index: options.index, assignmentMetadata: options.assignmentMetadata })),
+			).toEqual([
+				{ index: 0, assignmentMetadata: { lane: "child-0", issuePriority: "high" } },
+				{ index: 1, assignmentMetadata: { lane: "child-1", issuePriority: "high" } },
+			]);
+		} finally {
+			await session.dispose();
+		}
+	});
 
 	afterEach(() => {
 		for (const tempDir of tempDirs.splice(0)) {

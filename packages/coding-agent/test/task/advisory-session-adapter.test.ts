@@ -55,12 +55,112 @@ test("maps lifecycle events and the source handles repeated readiness and usage 
 		unblockedMs: 20,
 		waitReasons: [],
 		workTokens: 5,
+		completedToolCalls: 2,
 		usagePartial: false,
 	});
 });
 
 test("ignores unrelated session events", () => {
 	expect(advisoryEventOf({ type: "model_changed" }, 1)).toBeUndefined();
+});
+
+test("normalizes mutation results without forwarding private result content", () => {
+	const writes = new Map<string, boolean>();
+	advisoryEventOf(
+		{
+			type: "tool_execution_start",
+			toolCallId: "call",
+			toolName: "write",
+			args: { path: "file.txt" },
+		} as AgentSessionEvent,
+		6,
+		writes,
+	);
+	const event = {
+		type: "tool_execution_end",
+		toolCallId: "call",
+		toolName: "write",
+		result: {
+			content: [{ type: "text", text: "private path and error" }],
+			details: { errorKind: "stale_tag", resolvedPath: "/private/path" },
+		},
+		isError: true,
+	} as AgentSessionEvent;
+	expect(advisoryEventOf(event, 7, writes)).toEqual({
+		kind: "blocked-end",
+		at: 7,
+		token: "tool:call",
+		tool: "write",
+		ok: false,
+		reason: "stale_tag",
+	});
+	const successfulEvent = {
+		type: "tool_execution_end",
+		toolCallId: "successful-call",
+		toolName: "edit",
+		result: {
+			content: [{ type: "text", text: "private successful content" }],
+			details: { errorKind: "stale_tag", resolvedPath: "/private/success-path" },
+		},
+		isError: false,
+	} as AgentSessionEvent;
+	expect(advisoryEventOf(successfulEvent, 8)).toEqual({
+		kind: "blocked-end",
+		at: 8,
+		token: "tool:successful-call",
+		tool: "edit",
+		ok: true,
+	});
+});
+
+test("only file writes and actual edits produce mutation outcomes", () => {
+	const writes = new Map<string, boolean>();
+	for (const [id, path] of [
+		["file", "src/file.ts"],
+		["xd", "xd://resolve"],
+		["local", "local://note"],
+		["agent", "agent://peer"],
+		["out", "out://result"],
+	] as const) {
+		advisoryEventOf(
+			{ type: "tool_execution_start", toolCallId: id, toolName: "write", args: { path } } as AgentSessionEvent,
+			1,
+			writes,
+		);
+	}
+	for (const id of ["out", "file", "agent", "local", "xd"]) {
+		const event = {
+			type: "tool_execution_end",
+			toolCallId: id,
+			toolName: "write",
+			result: { content: [] },
+			isError: false,
+		} as AgentSessionEvent;
+		const result = advisoryEventOf(event, 2, writes);
+		expect(result).toEqual(
+			id === "file"
+				? { kind: "blocked-end", at: 2, token: `tool:${id}`, tool: "write", ok: true }
+				: { kind: "blocked-end", at: 2, token: `tool:${id}` },
+		);
+	}
+	for (const [tool, expected] of [
+		["ast_edit", undefined],
+		["apply_patch", "edit"],
+		["edit", "edit"],
+	] as const) {
+		const event = {
+			type: "tool_execution_end",
+			toolCallId: tool,
+			toolName: tool,
+			result: { content: [] },
+			isError: false,
+		} as AgentSessionEvent;
+		expect(advisoryEventOf(event, 3, writes)).toEqual(
+			expected
+				? { kind: "blocked-end", at: 3, token: `tool:${tool}`, tool: expected, ok: true }
+				: { kind: "blocked-end", at: 3, token: `tool:${tool}` },
+		);
+	}
 });
 
 test("real session emits one persisted identity", async () => {
