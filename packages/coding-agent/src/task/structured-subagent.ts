@@ -28,6 +28,7 @@ import type { Settings } from "../config/settings";
 import { isProviderEnabled, isUserSourceEnabled } from "../capability";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { CustomTool } from "../extensibility/custom-tools/types";
+import type { AssignmentMetadata } from "../extensibility/extensions/task-advisory";
 import { sessionLocalProtocolOptions } from "../internal-urls/context";
 import { registerArtifactsDir } from "../internal-urls/registry-helpers";
 import { MCPManager } from "../mcp/manager";
@@ -130,6 +131,8 @@ export interface StructuredSubagentRequest {
 	session: ToolSession;
 	invocationKind: "task" | "eval";
 	assignment: string;
+	/** Host-resolved context for this child, never model-supplied. */
+	assignmentMetadata?: AssignmentMetadata;
 	context?: string;
 	/**
 	 * Ordered stages sent instead of `assignment`, one prompt per delivered stage (see `./steps`);
@@ -775,6 +778,7 @@ function buildExecutorOptions(
 		description: request.invocationKind === "eval" ? trimToUndefined(request.identity?.label) : undefined,
 		index: request.index ?? 0,
 		parentToolCallId: request.parentToolCallId,
+		assignmentMetadata: request.assignmentMetadata,
 		detached: request.detached,
 		id,
 		parentSessionId,

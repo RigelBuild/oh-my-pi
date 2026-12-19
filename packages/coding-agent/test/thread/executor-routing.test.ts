@@ -15,6 +15,7 @@ import type { AgentProgress } from "@oh-my-pi/pi-tui/tools/task";
 import { AsyncJobManager } from "../../src/async/job-manager";
 import { ModelRegistry } from "../../src/config/model-registry";
 import { Settings } from "../../src/config/settings";
+import type { TaskAdvisoryEvent } from "../../src/extensibility/extensions/task-advisory";
 import { IrcBus } from "../../src/irc/bus";
 import { AgentLifecycleManager } from "../../src/registry/agent-lifecycle";
 import { AgentRegistry, MAIN_AGENT_ID } from "../../src/registry/agent-registry";
@@ -47,6 +48,9 @@ const SCRIPT_ID = Bun.randomUUIDv7("hex");
 const HANG_TASK = `omp-test-scripted-hang-${SCRIPT_ID}`;
 const BG_JOB_TASK = `omp-test-scripted-bg-job-${SCRIPT_ID}`;
 const BLOCK_TOOL_TASK = `omp-test-block-tool-${SCRIPT_ID}`;
+const WRITE_TASK = `omp-test-scripted-write-${SCRIPT_ID}`;
+const NATIVE_WRITE_PATH = "worker-mutation.txt";
+const LOCAL_WRITE_PATH = "local://worker-mutation.txt";
 /** In the routed agent's system prompt only, so a request without it is never the run's own turn. */
 const AGENT_MARKER = `omp-test-agent-${SCRIPT_ID}`;
 
@@ -67,7 +71,7 @@ function isChatMessage(value: unknown): value is ChatMessage {
 	return typeof value === "object" && value !== null && typeof Reflect.get(value, "role") === "string";
 }
 
-type Reply = { text: string } | { tool: string; args: Record<string, unknown> };
+type Reply = { text: string } | { tool: string; args: Record<string, unknown>; id?: string };
 
 function chunks(reply: Reply): string {
 	const base = { id: "chatcmpl-fake", object: "chat.completion.chunk", created: 0, model: "fake-model" };
@@ -79,7 +83,7 @@ function chunks(reply: Reply): string {
 					tool_calls: [
 						{
 							index: 0,
-							id: `call_${reply.tool}`,
+							id: reply.id ?? `call_${reply.tool}`,
 							type: "function",
 							function: { name: reply.tool, arguments: JSON.stringify(reply.args) },
 						},
@@ -104,6 +108,8 @@ class FakeModelServer {
 	readonly #server: Bun.Server<undefined>;
 	readonly #hangs: Array<() => void> = [];
 	#hungRequest = Promise.withResolvers<void>();
+	#writeRequest = Promise.withResolvers<void>();
+	#writeGate = Promise.withResolvers<void>();
 
 	constructor() {
 		this.#server = Bun.serve({
@@ -123,6 +129,14 @@ class FakeModelServer {
 	/** Resolves once a {@link HANG_TASK} request is being held. */
 	hung(): Promise<void> {
 		return this.#hungRequest.promise;
+	}
+
+	writeRequested(): Promise<void> {
+		return this.#writeRequest.promise;
+	}
+
+	releaseWrite(): void {
+		this.#writeGate.resolve();
 	}
 
 	async writeModelsYml(agentDir: string): Promise<string> {
@@ -147,6 +161,7 @@ class FakeModelServer {
 	}
 
 	stop(): void {
+		this.releaseWrite();
 		for (const release of this.#hangs.splice(0)) release();
 		this.#server.stop(true);
 	}
@@ -170,7 +185,27 @@ class FakeModelServer {
 			.join("\n");
 		const runTurn = systemText.includes(AGENT_MARKER);
 		let reply: Reply = { text: "pong" };
-		if (runTurn && last?.role === "tool") {
+		if (runTurn && userText.includes(WRITE_TASK)) {
+			if (last?.role === "tool") {
+				const output = messageText(last.content);
+				reply =
+					output.includes(NATIVE_WRITE_PATH) && !output.includes(LOCAL_WRITE_PATH)
+						? {
+								tool: "write",
+								id: "call_local_write",
+								args: { path: LOCAL_WRITE_PATH, content: "virtual content\n" },
+							}
+						: { text: `tool said: ${output}` };
+			} else {
+				this.#writeRequest.resolve();
+				await this.#writeGate.promise;
+				reply = {
+					tool: "write",
+					id: "call_native_write",
+					args: { path: NATIVE_WRITE_PATH, content: "native content\n" },
+				};
+			}
+		} else if (runTurn && last?.role === "tool") {
 			reply = { text: `tool said: ${messageText(last.content)}` };
 		} else if (runTurn && userText.includes(BG_JOB_TASK)) {
 			reply = { tool: "bash", args: { command: "echo bg-done", async: true } };
@@ -426,6 +461,56 @@ describe("subagent runs routed into pooled workers", () => {
 			// The async bash job the child started ran as a row of main's manager.
 			const bash = jobs.getAllJobs().filter(job => job.type === "bash");
 			expect(bash.map(job => job.status)).toEqual(["completed"]);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	it(
+		"routes only native worker write outcomes to the parent",
+		async () => {
+			const parent = rootSession();
+			parent.resetAdvisoryLineage();
+			AgentRegistry.global().register({
+				id: MAIN_AGENT_ID,
+				displayName: MAIN_AGENT_ID,
+				kind: "main",
+				session: parent,
+			});
+			const parentId = parent.sessionManager.getSessionId();
+			const hub = AdvisoryHub.main();
+			const parentEvents: TaskAdvisoryEvent[] = [];
+			const childEvents: TaskAdvisoryEvent[] = [];
+			cleanups.push(hub.subscribe(parentId, event => parentEvents.push(event)));
+			const running = runSubprocess(
+				runOptions("AdvisoryWrite", WRITE_TASK, {
+					parentSessionId: parentId,
+					parentAgentId: MAIN_AGENT_ID,
+					agent: { ...AGENT, tools: ["read", "write"] },
+				}),
+			);
+			cleanups.push(async () => {
+				server.releaseWrite();
+				await running;
+			});
+			await server.writeRequested();
+			await waitFor(() => hub.children(parentId).length === 1);
+			const child = hub.children(parentId)[0];
+			if (!child) throw new Error("child advisory assignment missing");
+			cleanups.push(hub.subscribe(child.ref.childSessionId, event => childEvents.push(event)));
+			server.releaseWrite();
+			const result = await running;
+			expect(result.error).toBeUndefined();
+			expect(result.exitCode).toBe(0);
+			expect(result.output).toContain("Successfully wrote");
+			expect(result.output).toContain(LOCAL_WRITE_PATH);
+			expect(await fs.readFile(path.join(cwd, NATIVE_WRITE_PATH), "utf8")).toBe("native content\n");
+			expect(pool.forThread(mirrorOf(AgentRegistry.global().get("AdvisoryWrite")?.session).home)?.alive).toBe(true);
+			expect(parentEvents.length).toBeGreaterThan(0);
+			expect(childEvents.length).toBeGreaterThan(0);
+			expect(parentEvents.filter(event => event.type === "mutation-outcome")).toEqual([
+				{ type: "mutation-outcome", ref: child.ref, tool: "write", ok: true },
+			]);
+			expect(childEvents.filter(event => event.type === "mutation-outcome")).toEqual([]);
 		},
 		TEST_TIMEOUT_MS,
 	);

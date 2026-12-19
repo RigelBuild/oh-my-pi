@@ -20,6 +20,51 @@ function fixture() {
 	return { hub, ref };
 }
 
+it("transports optional assignment metadata and parent-only completed mutation outcomes", () => {
+	const hub = new AdvisoryHub();
+	hub.attach({ sessionId: "parent", instanceId: "p", agentId: "Parent" });
+	const ref = hub.mint({
+		childSessionId: "child",
+		parentSessionId: "parent",
+		messaging,
+		metadata: { lane: "implement-go", issuePriority: "high" },
+	});
+	hub.attach({ sessionId: "child", instanceId: "c", agentId: "Child" });
+	const parent: unknown[] = [];
+	const child: unknown[] = [];
+	hub.subscribe("parent", event => parent.push(event));
+	hub.subscribe("child", event => child.push(event));
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	hub.publishEvent("child", "c", { kind: "blocked-start", at: advisoryNow(), token: "tool:a", reason: "tool" });
+	const end = { kind: "blocked-end", at: advisoryNow(), token: "tool:a", tool: "edit", ok: false } as const;
+	hub.publishEvent("child", "c", end);
+	hub.publishEvent("child", "c", end);
+	expect(hub.current("child")).toMatchObject({ lane: "implement-go", issuePriority: "high", completedToolCalls: 1 });
+	expect(
+		parent.filter(
+			event => typeof event === "object" && event !== null && "type" in event && event.type === "mutation-outcome",
+		),
+	).toEqual([{ type: "mutation-outcome", ref, tool: "edit", ok: false }]);
+	expect(
+		child.some(
+			event => typeof event === "object" && event !== null && "type" in event && event.type === "mutation-outcome",
+		),
+	).toBe(false);
+	hub.terminal("child", ref.assignmentId);
+	hub.wake("child");
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	expect(hub.current("child")).toMatchObject({ lane: "implement-go", issuePriority: "high" });
+});
+
+it("omits unavailable assignment metadata", () => {
+	const { hub } = fixture();
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	const snapshot = hub.current("child");
+	expect(snapshot).toBeDefined();
+	expect(snapshot).not.toHaveProperty("lane");
+	expect(snapshot).not.toHaveProperty("issuePriority");
+});
+
 it("resets sources on wake and parked revival", () => {
 	const { hub, ref } = fixture();
 	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
@@ -396,11 +441,15 @@ it("preserves unsupported messaging when following up after navigation", () => {
 		childSessionId: "child",
 		parentSessionId: "parent",
 		messaging: { status: "unsupported", reasons: ["messaging-disabled"] },
+		metadata: { lane: "implement-go", issuePriority: "high" },
 	});
 	hub.attach({ sessionId: "child", instanceId: "c", agentId: "Child" });
 	hub.navigate("parent");
 	hub.mintFollowUp("child", "Parent");
 	expect(hub.getAssignment("child")?.messaging).toEqual({ status: "unsupported", reasons: ["messaging-disabled"] });
+	expect(hub.getAssignment("child")?.metadata).toEqual({ lane: "implement-go", issuePriority: "high" });
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	expect(hub.current("child")).toMatchObject({ lane: "implement-go", issuePriority: "high" });
 });
 
 it("expires a watch when messaging support is withdrawn", async () => {

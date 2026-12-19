@@ -24,6 +24,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
 import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
 import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
+import { AdvisoryHub, advisoryNow } from "@oh-my-pi/pi-coding-agent/task/advisory-hub";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
 import type { SingleResult, TaskParams } from "@oh-my-pi/pi-tui/tools/task";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
@@ -625,6 +626,100 @@ describe("task.batch spawning", () => {
 		expect(byId.get("Beta")?.outputSchemaMode).toBe("permissive");
 		expect(seen.map(spawn => spawn.assignment).sort()).toEqual(["Do A.", "Do B."]);
 		for (const spawn of seen) expect(spawn.parentAgentId).toBe("ParentA");
+	});
+
+	it("resolves host metadata once per batch child and carries it to advisory snapshots", async () => {
+		mockDiscovery();
+		const hub = new AdvisoryHub();
+		hub.attach({ sessionId: "parent", instanceId: "parent-instance", agentId: "Parent" });
+		const seen: Array<{ id: string; index: number; metadata: unknown }> = [];
+		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+			const id = options.id ?? "?";
+			seen.push({ id, index: options.index, metadata: options.assignmentMetadata });
+			hub.mint({
+				childSessionId: id,
+				parentSessionId: "parent",
+				messaging: { status: "supported" },
+				metadata: options.assignmentMetadata,
+			});
+			hub.attach({ sessionId: id, instanceId: id, agentId: id });
+			hub.publishEvent(id, id, { kind: "ready", at: advisoryNow() });
+			return makeResult(id);
+		});
+		const manager = createManager();
+		const session = createSession({ manager, settings: { "async.enabled": true, "task.batch": true } });
+		const resolve = vi.fn((_toolCallId: string, index: number) =>
+			index === 0
+				? { lane: "implement-go", issuePriority: "high" as const }
+				: { lane: "scout", issuePriority: "low" as const },
+		);
+		session.resolveTaskAssignmentMetadata = resolve;
+		const tool = await TaskTool.create(session);
+		const result = await tool.execute("tc-metadata", {
+			context: "Shared metadata context.",
+			tasks: [
+				{ name: "Alpha", task: "Do A." },
+				{ name: "Beta", task: "Do B." },
+			],
+		} as TaskParams);
+		expect(getFirstText(result)).toContain("Spawned 2 background agents");
+		await Promise.all([manager.getJob("Alpha")!.promise, manager.getJob("Beta")!.promise]);
+
+		expect(resolve).toHaveBeenCalledTimes(2);
+		expect(resolve).toHaveBeenCalledWith("tc-metadata", 0);
+		expect(resolve).toHaveBeenCalledWith("tc-metadata", 1);
+		expect(seen.sort((a, b) => a.index - b.index)).toEqual([
+			{ id: "Alpha", index: 0, metadata: { lane: "implement-go", issuePriority: "high" } },
+			{ id: "Beta", index: 1, metadata: { lane: "scout", issuePriority: "low" } },
+		]);
+		expect(hub.current("Alpha")).toMatchObject({ lane: "implement-go", issuePriority: "high" });
+		expect(hub.current("Beta")).toMatchObject({ lane: "scout", issuePriority: "low" });
+	});
+
+	it("ignores model-authored metadata when the host has no resolver", async () => {
+		mockDiscovery();
+		const hub = new AdvisoryHub();
+		hub.attach({ sessionId: "parent", instanceId: "parent-instance", agentId: "Parent" });
+		const seen: unknown[] = [];
+		vi.spyOn(executorModule, "runSubprocess").mockImplementation(async options => {
+			const id = options.id ?? "?";
+			seen.push(options.assignmentMetadata);
+			hub.mint({
+				childSessionId: id,
+				parentSessionId: "parent",
+				messaging: { status: "supported" },
+				metadata: options.assignmentMetadata,
+			});
+			hub.attach({ sessionId: id, instanceId: id, agentId: id });
+			hub.publishEvent(id, id, { kind: "ready", at: advisoryNow() });
+			return makeResult(id);
+		});
+		const manager = createManager();
+		const tool = await TaskTool.create(
+			createSession({ manager, settings: { "async.enabled": true, "task.batch": true } }),
+		);
+		expect(getSchemaProperties(tool)).not.toHaveProperty("lane");
+		expect(getSchemaProperties(tool)).not.toHaveProperty("issuePriority");
+		expect(getBatchItemProperties(tool)).not.toHaveProperty("lane");
+		expect(getBatchItemProperties(tool)).not.toHaveProperty("issuePriority");
+		const params = {
+			lane: "forged-parent",
+			issuePriority: "urgent",
+			tasks: [
+				{ name: "Alpha", task: "Do A.", lane: "forged-alpha", issuePriority: "urgent" },
+				{ name: "Beta", task: "Do B.", lane: "forged-beta", issuePriority: "high" },
+			],
+		};
+		const result = await tool.execute("tc-untrusted-metadata", { context: "Shared metadata context.", ...params });
+		expect(getFirstText(result)).toContain("Spawned 2 background agents");
+		await Promise.all([manager.getJob("Alpha")!.promise, manager.getJob("Beta")!.promise]);
+		expect(seen).toEqual([undefined, undefined]);
+		for (const id of ["Alpha", "Beta"]) {
+			const snapshot = hub.current(id);
+			expect(snapshot).toBeDefined();
+			expect(snapshot).not.toHaveProperty("lane");
+			expect(snapshot).not.toHaveProperty("issuePriority");
+		}
 	});
 
 	it("routes each mixed-agent item through its selected definition while preserving caller overrides", async () => {

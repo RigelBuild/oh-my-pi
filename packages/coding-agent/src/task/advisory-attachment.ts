@@ -14,6 +14,7 @@ export class AdvisoryAttachment {
 	#key: { sessionId: string; instanceId: string } | undefined;
 	readonly #unsubscribe: () => void;
 	readonly #subscriptions = new Set<() => void>();
+	readonly #writes = new Map<string, boolean>();
 	readonly advisory: TaskAdvisory;
 
 	constructor(private readonly session: AgentSession) {
@@ -45,7 +46,7 @@ export class AdvisoryAttachment {
 		this.#unsubscribe = session.subscribe(event => {
 			const key = this.#key;
 			if (!key) return;
-			const normalized = advisoryEventOf(event, advisoryNow());
+			const normalized = advisoryEventOf(event, advisoryNow(), this.#writes);
 			if (normalized) AdvisoryHub.global().publishEvent(key.sessionId, key.instanceId, normalized);
 		});
 	}
@@ -61,6 +62,7 @@ export class AdvisoryAttachment {
 
 	#detach(): void {
 		if (!this.#key) return;
+		this.#writes.clear();
 		for (const unsubscribe of this.#subscriptions) unsubscribe();
 		this.#subscriptions.clear();
 		const { sessionId, instanceId } = this.#key;

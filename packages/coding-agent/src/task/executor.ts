@@ -64,7 +64,7 @@ import { type OverlayLayers, Settings } from "../config/settings";
 import type { ToolPathWithSource } from "../extensibility/custom-tools";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import type { PreparedExtension } from "../extensibility/extensions/types";
-import type { AdvisoryMessagingSupport } from "../extensibility/extensions/task-advisory";
+import type { AdvisoryMessagingSupport, AssignmentMetadata } from "../extensibility/extensions/task-advisory";
 import { buildSkillPromptMessage, type Skill } from "../extensibility/skills";
 import type { HindsightSessionStateApi } from "../hindsight/state";
 import type { LocalProtocolOptions } from "../internal-urls";
@@ -482,6 +482,8 @@ export interface ExecutorOptions {
 	parentSessionId?: string;
 	parentBranchId?: string;
 	parentToolCallId?: string;
+	/** Host-resolved context for this assignment only. */
+	assignmentMetadata?: AssignmentMetadata;
 	/**
 	 * Spawn runs as a detached background job (parent turn not blocked on it).
 	 * Rides the subagent lifecycle/progress payloads so HUD-style surfaces can
@@ -4109,6 +4111,7 @@ async function driveFollowUpTurn(
 	// run's incremental-section flag and retry counters so this turn's guards
 	// evaluate against its own state, not stale accumulators.
 	resetYieldTurnState(session.getToolByName("yield"));
+	// Host-only assignment metadata is retained by mintFollowUp from this child's prior assignment.
 	const ref = AgentRegistry.global().get(id);
 	const followUpAssignment = ref?.parentId
 		? AdvisoryHub.global().mintFollowUp(session.sessionManager.getSessionId(), ref.parentId)
@@ -5268,6 +5271,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					parentSessionId: options.parentSessionId,
 					parentBranchId: options.parentBranchId,
 					messaging,
+					metadata: options.assignmentMetadata,
 				}).assignmentId;
 			}
 			if (options.parentArtifactManager) {

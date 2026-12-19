@@ -5,6 +5,11 @@ export type AssignmentRef = {
 	parentBranchId: string;
 };
 
+export type AssignmentMetadata = {
+	lane?: string;
+	issuePriority?: "urgent" | "high" | "medium" | "low" | "none";
+};
+
 export type WaitReason = "approval" | "ask" | "wait" | "tool" | "async" | "retry" | "compaction" | "unknown";
 export type AdvisoryUnsupportedReason = "extension-disabled" | "messaging-disabled";
 export type AdvisoryMessagingSupport =
@@ -26,6 +31,9 @@ export type AdvisorySnapshot = {
 	waitReasons: readonly WaitReason[];
 	workTokens: number | null;
 	usagePartial: boolean;
+	completedToolCalls?: number;
+	lane?: string;
+	issuePriority?: AssignmentMetadata["issuePriority"];
 	modelRole?: string;
 	messaging: AdvisoryMessagingSupport;
 	localCoverage: AdvisoryLocalCoverage;
@@ -60,6 +68,7 @@ export type AdvisoryReceipt =
 	  };
 export type TaskAdvisoryEvent =
 	| { type: "snapshot"; snapshot: AdvisorySnapshot }
+	| { type: "mutation-outcome"; ref: AssignmentRef; tool: "edit" | "write"; ok: boolean; reason?: string }
 	| { type: "signal"; ref: AssignmentRef; signal: LocalSignal; count: number }
 	| {
 			type: "reply";

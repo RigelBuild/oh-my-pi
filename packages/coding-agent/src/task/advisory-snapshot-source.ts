@@ -3,7 +3,7 @@ import type { AdvisorySnapshot, WaitReason } from "../extensibility/extensions/t
 export type AdvisoryEvent =
 	| { kind: "ready"; at: number }
 	| { kind: "blocked-start"; at: number; token: string; reason: Exclude<WaitReason, "unknown"> }
-	| { kind: "blocked-end"; at: number; token: string }
+	| { kind: "blocked-end"; at: number; token: string; tool?: "edit" | "write"; ok?: boolean; reason?: string }
 	| {
 			kind: "assistant-usage";
 			id: string;
@@ -14,7 +14,7 @@ export type AdvisoryEvent =
 
 export type AdvisorySourceSnapshot = Pick<
 	AdvisorySnapshot,
-	"wallMs" | "unblockedMs" | "waitReasons" | "workTokens" | "usagePartial"
+	"wallMs" | "unblockedMs" | "waitReasons" | "workTokens" | "usagePartial" | "completedToolCalls"
 >;
 
 /** Accumulates normalized events in order and excludes the union of blocked intervals. */
@@ -28,6 +28,7 @@ export class AdvisorySnapshotSource {
 	#usageKnown = false;
 	#usagePartial = false;
 	#usageDisabled = false;
+	#completedToolCalls = 0;
 
 	accept(event: AdvisoryEvent): void {
 		if (event.kind === "ready") {
@@ -43,6 +44,7 @@ export class AdvisorySnapshotSource {
 				break;
 			case "blocked-end":
 				if (!this.#blocked.delete(event.token)) break;
+				if (event.token.startsWith("tool:")) this.#completedToolCalls++;
 				if (this.#blocked.size === 0 && this.#blockedAt !== undefined) {
 					this.#blockedMs += event.at - this.#blockedAt;
 					this.#blockedAt = undefined;
@@ -80,6 +82,7 @@ export class AdvisorySnapshotSource {
 		this.#workTokens = 0;
 		this.#usagePartial = false;
 		this.#usageDisabled = false;
+		this.#completedToolCalls = 0;
 		for (const event of events) this.accept(event);
 	}
 
@@ -92,6 +95,7 @@ export class AdvisorySnapshotSource {
 			unblockedMs: wallMs - blockedMs,
 			waitReasons: [...new Set(this.#blocked.values())],
 			workTokens: this.#usageDisabled || !this.#usageKnown ? null : this.#workTokens,
+			...(this.#completedToolCalls ? { completedToolCalls: this.#completedToolCalls } : {}),
 			usagePartial: this.#usagePartial || this.#usageDisabled || !this.#usageKnown,
 		};
 	}

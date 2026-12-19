@@ -1,4 +1,8 @@
-import type { AdvisoryMessagingSupport, AssignmentRef } from "../extensibility/extensions/task-advisory";
+import type {
+	AdvisoryMessagingSupport,
+	AssignmentMetadata,
+	AssignmentRef,
+} from "../extensibility/extensions/task-advisory";
 
 export interface AssignmentBinding {
 	ref: AssignmentRef;
@@ -6,6 +10,7 @@ export interface AssignmentBinding {
 	parentInstanceId: string;
 	branchId: string;
 	messaging: AdvisoryMessagingSupport;
+	metadata?: AssignmentMetadata;
 	phase: "running" | "terminal";
 }
 
@@ -26,6 +31,7 @@ interface PendingAssignment {
 	branchId: string;
 	childBranchId: string;
 	messaging: AdvisoryMessagingSupport;
+	metadata?: AssignmentMetadata;
 	phase: "running" | "terminal";
 }
 
@@ -123,6 +129,7 @@ export class AssignmentLineage {
 		parentSessionId: string,
 		branchId = this.branch(parentSessionId),
 		messaging: AdvisoryMessagingSupport = { status: "supported" },
+		metadata?: AssignmentMetadata,
 	): AssignmentRef {
 		const previous = this.#assignments.get(childSessionId);
 		if (previous) for (const listener of this.#terminalListeners) listener(previous.ref.assignmentId);
@@ -138,6 +145,7 @@ export class AssignmentLineage {
 			childBranchId: this.branch(childSessionId),
 			phase: "running",
 			messaging,
+			...(metadata ? { metadata } : {}),
 		});
 		this.#orphaned.delete(childSessionId);
 		for (const listener of this.#mintListeners) listener(ref);
@@ -160,7 +168,14 @@ export class AssignmentLineage {
 				}
 			}
 			const own = this.#assignments.get(sessionId);
-			if (own) this.mint(sessionId, own.ref.parentSessionId, this.branch(own.ref.parentSessionId), own.messaging);
+			if (own)
+				this.mint(
+					sessionId,
+					own.ref.parentSessionId,
+					this.branch(own.ref.parentSessionId),
+					own.messaging,
+					own.metadata,
+				);
 		}
 		const assignment = this.#assignments.get(sessionId);
 		if (assignment) {
@@ -186,6 +201,7 @@ export class AssignmentLineage {
 			assignment.ref.parentSessionId,
 			this.branch(assignment.ref.parentSessionId),
 			assignment.messaging,
+			assignment.metadata,
 		);
 		if (instanceId) this.attach(sessionId, instanceId);
 	}
@@ -208,6 +224,7 @@ export class AssignmentLineage {
 			branchId: assignment.branchId,
 			phase: assignment.phase,
 			messaging: assignment.messaging,
+			...(assignment.metadata ? { metadata: assignment.metadata } : {}),
 		};
 	}
 
@@ -217,6 +234,10 @@ export class AssignmentLineage {
 
 	messagingOf(sessionId: string): AdvisoryMessagingSupport | undefined {
 		return this.#assignments.get(sessionId)?.messaging;
+	}
+
+	metadataOf(sessionId: string): AssignmentMetadata | undefined {
+		return this.#assignments.get(sessionId)?.metadata;
 	}
 
 	isCurrent(ref: AssignmentRef, instanceId: string, branchId: string): boolean {
