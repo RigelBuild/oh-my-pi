@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { renderApiKeyMetrics } from "@oh-my-pi/pi-ai/auth-broker/api-key-metrics";
+import { apiKeySeriesCeiling, renderApiKeyMetrics } from "@oh-my-pi/pi-ai/auth-broker/api-key-metrics";
 import type { CredentialUsageTotal, StoredLimitObservation, UsageLimit } from "@oh-my-pi/pi-ai/usage";
 
 const config = {
@@ -35,6 +35,14 @@ function limit(modelClass: string, id: string, used: number, at = 1_700_000_000_
 		modelClass,
 		limits: [normalized],
 	};
+}
+
+type AuthClass = CredentialUsageTotal["credentialType"];
+
+interface RosterRow {
+	readonly credentialId: number;
+	readonly provider: string;
+	readonly credentialType: AuthClass;
 }
 
 describe("renderApiKeyMetrics", () => {
@@ -108,6 +116,61 @@ describe("renderApiKeyMetrics", () => {
 		);
 		expect(output).toContain(
 			'llm_gateway_requests_total{provider="anthropic",account="credential:5",credential_type="api_key",outcome="error"} 3',
+		);
+	});
+	test("attributes selected OAuth outcomes while retaining API-key attribution", () => {
+		const output = renderApiKeyMetrics(
+			[
+				total(41, "anthropic", "oauth", "requests:ok", 1),
+				total(41, "anthropic", "oauth", "requests:error", 2),
+				total(41, "anthropic", "oauth", "requests:aborted", 3),
+				total(42, "anthropic", "api_key", "requests:ok", 4),
+				total(43, "anthropic", "oauth", "requests:ok", 5),
+				total(44, "anthropic", "oauth", "requests:ok", 8),
+				total(41, "anthropic", "oauth", "tokens:input", 6),
+				total(41, "anthropic", "oauth", "estimated_cost_usd", 7),
+				total(42, "anthropic", "api_key", "tokens:input", 9),
+				total(42, "anthropic", "api_key", "estimated_cost_usd", 10),
+			],
+			[],
+			{ ...config, maxRoster: 2 },
+			[
+				{ credentialId: 41, provider: "anthropic", credentialType: "oauth" },
+				{ credentialId: 42, provider: "anthropic", credentialType: "api_key" },
+				{ credentialId: 43, provider: "anthropic", credentialType: "oauth" },
+			],
+		);
+
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="credential:41",credential_type="oauth",outcome="ok"} 1',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="credential:41",credential_type="oauth",outcome="error"} 2',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="credential:41",credential_type="oauth",outcome="aborted"} 3',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="credential:42",credential_type="api_key",outcome="ok"} 4',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="credential:43",credential_type="oauth",outcome="ok"} 5',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="unknown",credential_type="oauth",outcome="ok"} 8',
+		);
+		expect(output).toContain(
+			'llm_gateway_tokens_total{provider="anthropic",account="unknown",credential_type="oauth",token_kind="input"} 6',
+		);
+		expect(output).toContain(
+			'llm_gateway_estimated_cost_usd_total{provider="anthropic",account="unknown",credential_type="oauth"} 7',
+		);
+		expect(output).not.toContain('account="credential:44"');
+		expect(output).toContain(
+			'llm_gateway_tokens_total{provider="anthropic",account="credential:42",credential_type="api_key",token_kind="input"} 9',
+		);
+		expect(output).toContain(
+			'llm_gateway_estimated_cost_usd_total{provider="anthropic",account="credential:42",credential_type="api_key"} 10',
 		);
 	});
 
@@ -254,23 +317,29 @@ describe("renderApiKeyMetrics", () => {
 		);
 	});
 
-	test("excludes disabled, OAuth, and unconfigured-provider rows", () => {
+	test("excludes disabled and unconfigured-provider rows from the request roster", () => {
 		const totals = [
 			total(1, "anthropic", "api_key", "requests:ok", 1),
 			total(2, "anthropic", "api_key", "requests:ok", 2),
 			total(3, "anthropic", "oauth", "requests:ok", 3),
 			total(4, "openai", "api_key", "requests:ok", 4),
+			total(5, "anthropic", "oauth", "requests:error", 5),
+			total(6, "openai", "oauth", "requests:error", 6),
 		];
 		const output = renderApiKeyMetrics(totals, [], config, [
 			{ credentialId: 1, provider: "anthropic", credentialType: "api_key", enabled: true },
 			{ credentialId: 2, provider: "anthropic", credentialType: "api_key", enabled: false },
 			{ credentialId: 3, provider: "anthropic", credentialType: "oauth", enabled: true },
 			{ credentialId: 4, provider: "openai", credentialType: "api_key", enabled: true },
+			{ credentialId: 5, provider: "anthropic", credentialType: "oauth", enabled: false },
+			{ credentialId: 6, provider: "openai", credentialType: "oauth", enabled: true },
 		]);
 		expect(output).toContain('account="credential:1"');
 		expect(output).not.toContain('account="credential:2"');
-		expect(output).not.toContain('account="credential:3"');
+		expect(output).toContain('account="credential:3"');
 		expect(output).not.toContain('account="credential:4"');
+		expect(output).not.toContain('account="credential:5"');
+		expect(output).not.toContain('account="credential:6"');
 		expect(output).toContain(
 			'llm_gateway_requests_total{provider="anthropic",account="unknown",credential_type="api_key",outcome="ok"} 2',
 		);
@@ -278,7 +347,13 @@ describe("renderApiKeyMetrics", () => {
 			'llm_gateway_requests_total{provider="other",account="unknown",credential_type="api_key",outcome="ok"} 4',
 		);
 		expect(output).toContain(
-			'llm_gateway_requests_total{provider="anthropic",account="unknown",credential_type="oauth",outcome="ok"} 3',
+			'llm_gateway_requests_total{provider="anthropic",account="credential:3",credential_type="oauth",outcome="ok"} 3',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="unknown",credential_type="oauth",outcome="error"} 5',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="other",account="unknown",credential_type="oauth",outcome="error"} 6',
 		);
 	});
 
@@ -286,16 +361,12 @@ describe("renderApiKeyMetrics", () => {
 		const totals = Array.from({ length: 7 }, (_, index) =>
 			total(index + 1, "anthropic", "api_key", "requests:ok", index + 1),
 		);
-		const output = renderApiKeyMetrics(
-			totals,
-			[],
-			config,
-			totals.toReversed().map(row => ({
-				credentialId: row.credentialId,
-				provider: row.provider,
-				credentialType: "api_key" as const,
-			})),
-		);
+		const credentials = totals.toReversed().map((row): RosterRow => ({
+			credentialId: row.credentialId,
+			provider: row.provider,
+			credentialType: "api_key",
+		}));
+		const output = renderApiKeyMetrics(totals, [], config, credentials);
 		const credentialLabels = new Set(output.match(/account="credential:\d+"/g) ?? []);
 
 		expect(output).toContain(
@@ -304,5 +375,105 @@ describe("renderApiKeyMetrics", () => {
 		expect(output).toContain('account="credential:1"');
 		expect(output).toContain('account="credential:6"');
 		expect(credentialLabels.size).toBe(6);
+	});
+
+	test("sorts OAuth rows independently and collapses the seventh", () => {
+		const totals = Array.from({ length: 7 }, (_, index) =>
+			total(index + 10, "anthropic", "oauth", "requests:ok", index + 1),
+		);
+		const credentials = totals.toReversed().map((row): RosterRow => ({
+			credentialId: row.credentialId,
+			provider: row.provider,
+			credentialType: "oauth",
+		}));
+		const output = renderApiKeyMetrics(totals, [], config, credentials);
+		expect(output).toContain('account="credential:10"');
+		expect(output).toContain('account="credential:15"');
+		expect(output).not.toContain('account="credential:16"');
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="unknown",credential_type="oauth",outcome="ok"} 7',
+		);
+	});
+
+	test("bounds a full scrape with both six-row rosters", () => {
+		const providers = ["anthropic", "openai", "google"];
+		const modelClasses = ["opus-5.5", "sonnet-5", "haiku-5"];
+		const limitWindows = ["requests", "input-tokens", "output-tokens"];
+		// The usage-total metric names the credential store records.
+		const apiKeyCounterMetrics: readonly string[] = [
+			"tokens:input",
+			"tokens:output",
+			"tokens:cache_read",
+			"tokens:cache_write",
+			"requests:ok",
+			"requests:error",
+			"requests:aborted",
+			"estimated_cost_usd",
+		];
+		const oauthOutcomeMetrics: readonly string[] = ["requests:ok", "requests:error", "requests:aborted"];
+		const authClasses: readonly AuthClass[] = ["api_key", "oauth"];
+		const apiRows: RosterRow[] = Array.from({ length: 6 }, (_, index) => ({
+			credentialId: index + 1,
+			provider: "anthropic",
+			credentialType: "api_key",
+		}));
+		const oauthRows: RosterRow[] = Array.from({ length: 6 }, (_, index) => ({
+			credentialId: index + 10,
+			provider: "anthropic",
+			credentialType: "oauth",
+		}));
+		// Unrostered credentials collapse to account="unknown" per configured provider, plus "other".
+		const collapsedProviders = [...providers, "unconfigured-provider"];
+		const totals: CredentialUsageTotal[] = [
+			...apiRows.flatMap(row =>
+				apiKeyCounterMetrics.map(metric => total(row.credentialId, row.provider, row.credentialType, metric, 1)),
+			),
+			...oauthRows.flatMap(row =>
+				oauthOutcomeMetrics.map(metric => total(row.credentialId, row.provider, row.credentialType, metric, 1)),
+			),
+			...collapsedProviders.flatMap((provider, providerIndex) =>
+				authClasses.flatMap((credentialType, classIndex) =>
+					apiKeyCounterMetrics.map(metric =>
+						total(100 + providerIndex * 2 + classIndex, provider, credentialType, metric, 1),
+					),
+				),
+			),
+		];
+		// Every rostered API-key row reports every allowed window for every model class.
+		const observations: StoredLimitObservation[] = apiRows.flatMap(row =>
+			modelClasses.flatMap(modelClass =>
+				limitWindows.map(window => ({
+					...limit(modelClass, `anthropic:api:${modelClass}:${window}`, 20),
+					credentialId: row.credentialId,
+				})),
+			),
+		);
+		const output = renderApiKeyMetrics(totals, observations, { maxRoster: 6, providers, modelClasses }, [
+			...apiRows,
+			...oauthRows,
+		]);
+		// The typed usage API has two auth classes; the 516 ceiling reserves a third collapsed class for corrupt legacy rows.
+		const samples = output.split("\n").filter(line => line.startsWith("llm_"));
+
+		expect(output).toContain(
+			'llm_gateway_tokens_total{provider="anthropic",account="credential:6",credential_type="api_key",token_kind="cache_write"} 1',
+		);
+		expect(output).toContain(
+			'llm_gateway_requests_total{provider="anthropic",account="credential:15",credential_type="oauth",outcome="aborted"} 1',
+		);
+		expect(output).toContain(
+			'llm_gateway_estimated_cost_usd_total{provider="google",account="unknown",credential_type="oauth"} 1',
+		);
+		expect(output).toContain(
+			'llm_gateway_estimated_cost_usd_total{provider="other",account="unknown",credential_type="api_key"} 1',
+		);
+		expect(output).toContain(
+			'llm_api_key_limit_status{provider="anthropic",account="credential:6",model_class="haiku-5",limit_id="anthropic:api:haiku-5:output-tokens"} 1',
+		);
+		expect(output).toContain(
+			'llm_api_key_report_fetched_at_seconds{provider="anthropic",account="credential:6",model_class="haiku-5"} 1700000000',
+		);
+		expect(samples).toHaveLength(484);
+		expect(apiKeySeriesCeiling({ maxRoster: 6, providers: 3, modelClasses: 3 })).toBe(516);
 	});
 });
