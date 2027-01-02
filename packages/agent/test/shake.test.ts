@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type AgentMessage, Tokenizer } from "@oh-my-pi/pi-agent-core";
-import type { SessionMessageEntry, ShakeConfig } from "@oh-my-pi/pi-agent-core/compaction";
+import type { CustomMessageEntry, SessionMessageEntry, ShakeConfig } from "@oh-my-pi/pi-agent-core/compaction";
 import {
 	AGGRESSIVE_SHAKE_CONFIG,
 	applyShakeRegion,
@@ -374,6 +374,95 @@ describe("planProgressiveShake", () => {
 		);
 	});
 
+	test.each([
+		["a token budget", cfg({ targetTokens: 100 })],
+		["no token budget", cfg()],
+	])("keeps the newest user message whole with %s, even far behind a long tool run", (_case, config) => {
+		const pasted = (intro: string) => ({
+			role: "user" as const,
+			content: `${intro}\n${fencedBlock(700)}`,
+			timestamp: Date.now(),
+		});
+		const entries = [
+			pasted("An older spec:"),
+			assistantText("Done."),
+			pasted("Follow this spec exactly:"),
+			toolResult("read", multilineOutput("first", 80)),
+			toolResult("read", multilineOutput("second", 80)),
+			assistantText("Half done. Shall I go on?"),
+		].map(messageEntry);
+
+		const plan = planProgressiveShake(entries, tokenizer, config);
+
+		const changed = new Set(plan.items.map(item => item.region.entry));
+		expect(changed.has(entries[2])).toBe(false);
+		const ranked = collectAllShakeRegions(entries, tokenizer, config).map(region => region.entry);
+		expect(ranked).not.toContain(entries[2]);
+		expect(changed.has(entries[0])).toBe(true);
+		expect(changed.has(entries[3])).toBe(true);
+	});
+
+	test("keeps a parent agent's text whole, older or newest, unlike peer messages, broadcasts and progress notes", () => {
+		const incoming = (id: string, details: Record<string, unknown>): CustomMessageEntry => ({
+			type: "custom_message",
+			id,
+			parentId: null,
+			timestamp: new Date().toISOString(),
+			customType: "irc:incoming",
+			content: `<irc>\n${"Check the pump driver, and never touch valve 7. ".repeat(100)}\n</irc>`,
+			display: true,
+			details,
+		});
+		const entries = [
+			messageEntry({ role: "user", content: "List the sensors.", timestamp: Date.now() }),
+			incoming("older parent", { from: "Main", fromParent: true }),
+			incoming("parent", { from: "Main", fromParent: true }),
+			incoming("broadcast", { from: "Main", fromParent: true, broadcast: true }),
+			incoming("progress", { from: "Main", fromParent: true, progress: true }),
+			incoming("peer", { from: "Peer" }),
+			messageEntry(assistantText("Checked.")),
+		];
+
+		const regions = collectAllShakeRegions(entries, tokenizer, cfg());
+
+		expect(regions.map(region => [region.entry.id, region.turnIndex])).toEqual([
+			["broadcast", 3],
+			["progress", 3],
+			["peer", 3],
+		]);
+	});
+
+	test("keeps older typed messages whole while trimming long assistant text and pasted blocks", () => {
+		const typed = "Never water the garden after six, and ask me before changing the pump driver. ".repeat(60);
+		const user = (content: string) => ({ role: "user" as const, content, timestamp: Date.now() });
+		const entries = [
+			user(typed),
+			assistantText("Earlier long explanation sentence about legacy parser internals. ".repeat(80)),
+			user(`${typed}\n${fencedBlock(700)}`),
+			assistantText("Done."),
+			user("Go on."),
+			assistantText("Which part next?"),
+		].map(messageEntry);
+
+		const plan = planProgressiveShake(entries, tokenizer, cfg({ targetTokens: 100 }));
+
+		applyShakeRegions(plan.items);
+		const sent = entries.map(entry => (entry.message.role === "user" ? entry.message.content : undefined));
+		expect(sent[0]).toBe(typed);
+		expect(sent[2]).toBe(
+			`${typed}\n[shaken ~${plan.items.find(item => item.region.kind === "block")?.region.tokens} tokens]`,
+		);
+		expect(plan.proseCompacted + plan.proseDropped).toBe(1);
+	});
+
+	test("drops a paste in the newest user message when the rescue preset has to unblock the session", () => {
+		const entries = [
+			messageEntry({ role: "user", content: `Read this:\n${fencedBlock(700)}`, timestamp: Date.now() }),
+		];
+		const plan = planProgressiveShake(entries, tokenizer, RESCUE_SHAKE_CONFIG);
+		expect(plan.blocksDropped).toBe(1);
+	});
+
 	test("matchesShakenText accepts Stage 2 compacted fenced blocks and rejects surrounding edits", () => {
 		const original = `intro line\n\`\`\`text\n${multilineOutput("fence-body", 70)}\n\`\`\`\noutro line`;
 		const entries = [assistantText(original)].map(messageEntry);
@@ -386,6 +475,26 @@ describe("planProgressiveShake", () => {
 		const rewritten = ((entries[0].message as AssistantMessage).content[0] as TextContent).text;
 		expect(matchesShakenText(original, rewritten)).toBe(true);
 		expect(matchesShakenText(original, rewritten.replace("intro line", "tampered line"))).toBe(false);
+	});
+
+	test("matchesShakenText accepts a dropped block inside a parent agent's message and rejects edits around it", () => {
+		const original = `<irc>\nFind the error:\n${fencedBlock(700)}\nThen report.\n</irc>`;
+		const entry: CustomMessageEntry = {
+			type: "custom_message",
+			id: "parent",
+			parentId: null,
+			timestamp: new Date().toISOString(),
+			customType: "irc:incoming",
+			content: original,
+			display: true,
+			details: { from: "Main", fromParent: true },
+		};
+		const plan = planProgressiveShake([entry], tokenizer, RESCUE_SHAKE_CONFIG, { artifactId: "5" });
+		applyShakeRegions(plan.items);
+		const rewritten = entry.content as string;
+		expect(rewritten).toMatch(/^<irc>\nFind the error:\n\[shaken ~[^\n]+\]\nThen report\.\n<\/irc>$/);
+		expect(matchesShakenText(original, rewritten)).toBe(true);
+		expect(matchesShakenText(original, rewritten.replace("Then report", "Then stop"))).toBe(false);
 	});
 
 	test("collapses an oversized tool input with its exchange and never rewrites call arguments", () => {
@@ -446,6 +555,33 @@ describe("planProgressiveShake", () => {
 		const [call, result] = entries.slice(0, 2).map(entry => convertMessageToLlm(entry.message));
 		expect(call?.content).toEqual([{ type: "toolCall", id: "ask-1", name: "ask", arguments: { html } }]);
 		expect(result?.content).toEqual([{ type: "text", text: answer }]);
+	});
+
+	test("protectUnread spares results and messages until the next assistant message, even far over budget", () => {
+		const call = createAssistantMessage([
+			{ type: "toolCall", id: "search-1", name: "search", arguments: { pattern: "TODO" } },
+		]);
+		const useless = toolResult("search", uselessText, { toolCallId: "search-1", useless: true });
+		const pasted = {
+			role: "user" as const,
+			content: `\`\`\`\n${"pasted log line\n".repeat(1_000)}\`\`\``,
+			timestamp: Date.now(),
+		};
+		const entries = [call, useless, pasted].map(messageEntry);
+		const config = {
+			...DEFAULT_SHAKE_CONFIG,
+			protectUnread: true,
+			newestUserBlocks: true,
+			protectTokens: 0,
+			minSavings: 0,
+			targetTokens: 1,
+		};
+		const planned = () =>
+			new Set(planProgressiveShake(entries, tokenizer, config, { artifactId: "7" }).items.map(i => i.region.entry));
+		expect(planned()).toEqual(new Set());
+
+		entries.push(messageEntry(assistantText("No matches; the log shows the cause.")));
+		expect(planned()).toEqual(new Set([entries[1], entries[2]]));
 	});
 
 	test("collapses low-relevance paired (toolCall, toolResult) exchanges atomically to protect high-relevance turns", () => {

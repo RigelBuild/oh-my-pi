@@ -2268,6 +2268,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				cacheDbPath: getModelDbPath(agentDir),
 			},
 		);
+	const ownedRegistry = options.modelRegistry ? undefined : modelRegistry;
+	if (ownedRegistry) startupCleanup.defer(() => ownedRegistry.dispose());
 	let prewalk = options.prewalk;
 	let deferredPrewalk = options.deferredPrewalk;
 	// Track whether we internally created the authStorage so we can close it
@@ -5385,6 +5387,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			parentSessionKey: options.parentSessionKey,
 			ownerKey: options.ownerKey,
 			history: options.rootSessionId === undefined ? undefined : { rootSessionId: options.rootSessionId },
+			// A subagent keeps its creation time when a restarted host recovers it from the transcript.
+			createdAt: agentKind === "sub" ? sessionManager.createdAt : undefined,
 			session: null,
 			sessionFile: sessionManager.getSessionFile() ?? null,
 			// Storage cannot cross threads: only a custom backend's session is pinned to the registry's thread.
@@ -6522,6 +6526,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// resource frame would otherwise report every server as empty.
 			advisorMcpResources: cursorMcpResources,
 			titleSystemPrompt: options.titleSystemPrompt,
+			printMode: options.printMode === true && !isSubagentSession,
 			autoTitle: options.autoTitle === true && !isSubagentSession,
 			showsTitle: options.showsTitle === true && !isSubagentSession,
 		});
@@ -7167,6 +7172,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			const originalDispose = session.dispose.bind(session);
 			let tinyClientReleased = false;
 			session.dispose = async (disposeOptions?: AgentSessionDisposeOptions) => {
+				// beginDispose() throws while a project move holds the session. Outside the `try`: a timeout
+				// releases nothing, so the session stays whole and dispose can run again.
+				if (session.isProjectMoving) await session.waitForProjectMove();
 				try {
 					// Reject new session work (eval starts) the moment disposal
 					// begins — the lifecycle await below opens an async gap before
@@ -7209,6 +7217,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					unregisterUnlessParked();
 					unsubscribeCredentialDisabled();
 					unsubscribeMediaCredentials?.();
+					ownedRegistry?.dispose();
 					unbindSessionEffects?.();
 					restoreProviderToggles?.();
 					unsubscribeMcpNotifications?.();
@@ -7272,7 +7281,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			}
 		}
 
-		// Broker-shared language servers (see lsp/mux/protocol.ts). The mode is
+		// Daemon-shared language servers (see lsp/mux/protocol.ts). The mode is
 		// process state read on every client cold start, so only a session that binds
 		// process state holds it, until disposed. A subagent or helper session (usually
 		// enableLsp=false) must not switch the parent's later cold starts to private

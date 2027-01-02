@@ -481,7 +481,7 @@ async function readPersistedAgentMetadata(
 	const file = statResult.file;
 	return {
 		activity,
-		createdAt: createdAt ?? file?.birthtimeMs,
+		createdAt: createdAt ?? (file?.birthtimeMs === undefined ? undefined : Math.trunc(file.birthtimeMs)),
 		lastActivity: file?.mtimeMs,
 		incomplete: !hasSessionInit && !hasConversation,
 		ranElsewhere,

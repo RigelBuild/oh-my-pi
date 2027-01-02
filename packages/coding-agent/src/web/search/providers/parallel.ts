@@ -7,9 +7,10 @@ import { peekStencilAuth, StencilCredential } from "../../../stencil/credential"
 import type { SearchResponse } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import {
-	PARALLEL_SEARCH_URL,
+	configuredParallelBaseUrl,
 	ParallelApiError,
 	type ParallelSearchResult,
+	parallelSearchUrl,
 	parseParallelErrorResponse,
 	parseParallelJsonResponse,
 	parseParallelSearchPayload,
@@ -266,6 +267,7 @@ async function searchWithAuthStorage(
 		fetch?: FetchImpl;
 		mcpQuery: string;
 		keylessAllowed?: boolean;
+		baseUrl?: string;
 	},
 	authStorage: AuthStorage,
 	sessionId?: string,
@@ -301,7 +303,7 @@ async function searchWithAuthStorage(
 	return withAuth(
 		keyOrResolver,
 		async key => {
-			const response = await (params.fetch ?? fetch)(PARALLEL_SEARCH_URL, {
+			const response = await (params.fetch ?? fetch)(parallelSearchUrl(params.baseUrl), {
 				method: "POST",
 				headers: {
 					Accept: "application/json",
@@ -333,6 +335,8 @@ export async function searchParallel(
 		fetch?: FetchImpl;
 		parsedQuery?: StructuredQuery;
 		keylessAllowed?: boolean;
+		/** API endpoint for a search on a Parallel key; the Stencil and keyless routes have their own. */
+		baseUrl?: string;
 	},
 	authStorage: AuthStorage,
 	sessionId?: string,
@@ -356,6 +360,7 @@ export async function searchParallel(
 				fetch: params.fetch,
 				mcpQuery,
 				keylessAllowed: params.keylessAllowed,
+				baseUrl: params.baseUrl,
 			},
 			authStorage,
 			sessionId,
@@ -413,6 +418,7 @@ export class ParallelProvider extends SearchProvider {
 				fetch: params.fetch,
 				parsedQuery: params.parsedQuery,
 				keylessAllowed: params.keylessAllowed,
+				baseUrl: params.settings && configuredParallelBaseUrl(params.settings),
 			},
 			params.authStorage,
 			params.sessionId,

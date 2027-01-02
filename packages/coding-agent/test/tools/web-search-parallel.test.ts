@@ -2,10 +2,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, setSystemTime, v
 import { AuthStorage, type FetchImpl } from "@oh-my-pi/pi-ai";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resolveConfigValue } from "@oh-my-pi/pi-coding-agent/config/resolve-config-value";
+import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { runSearchQuery } from "@oh-my-pi/pi-coding-agent/web/search";
 import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
 import { ParallelProvider, searchParallel } from "@oh-my-pi/pi-coding-agent/web/search/providers/parallel";
 import { USER_AGENT } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
+import { asGlobalFetch } from "../helpers/fetch-mock";
 
 const anonymous = createInMemoryAuthStorage();
 const modelRegistry = new ModelRegistry(anonymous);
@@ -64,8 +67,11 @@ function restKey(key = "parallel-key"): AuthStorage {
 	} as unknown as AuthStorage;
 }
 
-/** Credentials that would route a keyless search: a Parallel key, or a Stencil one (env or a Tern pane's account). */
-const CREDENTIAL_ENV = ["PARALLEL_API_KEY", "STENCIL_API_KEY", "TERN_PANE", "TERN_PANE_SOCKET"];
+/**
+ * Credentials that would route a keyless search (a Parallel key, or a Stencil one from env or a Tern pane's account),
+ * and the endpoint a keyed one would go to.
+ */
+const CREDENTIAL_ENV = ["PARALLEL_API_KEY", "PARALLEL_BASE_URL", "STENCIL_API_KEY", "TERN_PANE", "TERN_PANE_SOCKET"];
 const savedEnv = new Map(CREDENTIAL_ENV.map(name => [name, process.env[name]]));
 beforeEach(() => {
 	for (const name of CREDENTIAL_ENV) delete process.env[name];
@@ -150,6 +156,66 @@ describe("Parallel REST", () => {
 			provider: "parallel",
 			...error,
 		});
+	});
+});
+
+describe("parallel.baseUrl", () => {
+	const eu = "https://eu.parallel.ai";
+	const elsewhere = "https://elsewhere.example";
+
+	function search(settings: Settings, authStorage: AuthStorage, fetch: FetchImpl) {
+		return new ParallelProvider().search({
+			query: "query",
+			systemPrompt: "",
+			authStorage,
+			model: model!,
+			modelRegistry,
+			settings,
+			fetch,
+		});
+	}
+
+	it.each([
+		[eu, undefined, `${eu}/v1/search`],
+		[" https://proxy.example/parallel/ ", undefined, "https://proxy.example/parallel/v1/search"],
+		["  ", undefined, endpoint],
+		["  ", elsewhere, `${elsewhere}/v1/search`],
+		[eu, elsewhere, `${eu}/v1/search`],
+	])("sends a search with a key to %p, falling back to PARALLEL_BASE_URL %p", async (baseUrl, exported, url) => {
+		if (exported) process.env.PARALLEL_BASE_URL = exported;
+		const f = fixture();
+		await search(Settings.isolated({ "parallel.baseUrl": baseUrl }), restKey(), f.fetch);
+		expect(f.request()).toMatchObject({ url, headers: { "x-api-key": "parallel-key" } });
+	});
+
+	it("leaves a search without a key on the public MCP", async () => {
+		const f = fixture(rpc({ result: { structuredContent: payload } }));
+		await search(Settings.isolated({ "parallel.baseUrl": eu }), anonymous, f.fetch);
+		expect(f.request().url).toBe(mcpEndpoint);
+	});
+
+	it("follows the calling session's settings, not the process's", async () => {
+		await Settings.init({ inMemory: true, overrides: { "parallel.baseUrl": elsewhere } });
+		const authStorage = createInMemoryAuthStorage();
+		authStorage.keys.setRuntime("parallel", "parallel-key");
+		const urls: string[] = [];
+		const globalFetch = vi.spyOn(globalThis, "fetch").mockImplementation(
+			asGlobalFetch(input => {
+				urls.push(String(input));
+				return Response.json(payload);
+			}),
+		);
+		try {
+			await runSearchQuery(
+				{ query: "query", model: "web/parallel" },
+				{ authStorage, settings: Settings.isolated({ "parallel.baseUrl": eu }) },
+			);
+			expect(urls).toEqual([`${eu}/v1/search`]);
+		} finally {
+			globalFetch.mockRestore();
+			authStorage.close();
+			resetSettingsForTest();
+		}
 	});
 });
 

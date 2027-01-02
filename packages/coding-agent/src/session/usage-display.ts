@@ -290,7 +290,7 @@ function findBindingLimit(limit: UsageLimit, limits: readonly UsageLimit[]): Usa
  * reset becomes the binding window's — otherwise an account with a spent
  * monthly limit inflates the pooled weekly headroom (issue #20085).
  */
-export function bindExhaustedUsageWindows(reports: UsageReport[]): UsageReport[] {
+function bindExhaustedUsageWindows(reports: UsageReport[]): UsageReport[] {
 	let bound: UsageReport[] | undefined;
 	for (let index = 0; index < reports.length; index++) {
 		const report = reports[index]!;
@@ -326,6 +326,11 @@ export function bindExhaustedUsageWindows(reports: UsageReport[]): UsageReport[]
 		bound?.push(limits ? { ...report, limits } : report);
 	}
 	return bound ?? reports;
+}
+
+/** Reports as usage views show them: shared quotas once, and windows a spent longer one blocks as exhausted. */
+export function displayUsageReports(reports: UsageReport[]): UsageReport[] {
+	return bindExhaustedUsageWindows(collapseSharedUsageReports(reports));
 }
 
 /** Collapse routing-specific copies of a shared quota for user-facing usage views. */

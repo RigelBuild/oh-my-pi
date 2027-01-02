@@ -71,6 +71,7 @@ export const frameDefs = {
 		"parentToolCallId?": "string",
 		index: "number.integer",
 		"detached?": doc("boolean", "The subagent runs as a detached background job."),
+		"createdAt?": doc("number.integer", "Original agent creation time in Unix milliseconds, shared by all turns."),
 	},
 	SubagentProgressPayload: {
 		index: "number.integer",
@@ -150,6 +151,10 @@ export const frameDefs = {
 	LoopUpdatedEvent: doc(
 		{ type: "'loop_updated'", loop: "LoopState | null" },
 		"Loop mode changed: enabled, prompt set, paused, an iteration counted, or ended (`null`).",
+	),
+	PausedChangedEvent: doc(
+		{ type: "'paused_changed'", paused: "boolean" },
+		"The user pause went on or off; the new value of `paused` in the session state.",
 	),
 	SessionInfoUpdateEvent: doc(
 		{ type: "'session_info_update'", "title?": "string", sessionId: "string" },

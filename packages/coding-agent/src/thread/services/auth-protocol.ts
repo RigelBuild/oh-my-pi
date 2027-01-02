@@ -352,9 +352,10 @@ export type MainGenerateImage = (
 
 /**
  * Search parameters as a main-side `webSearch` hook receives them: main
- * supplies its own `AuthStorage` and registry; `fetch` crosses as {@link WorkerFetch}.
+ * supplies its own `AuthStorage` and registry, the session's settings stay on
+ * the worker, and `fetch` crosses as {@link WorkerFetch}.
  */
-export interface WireSearchParams extends Omit<SearchParams, "authStorage" | "modelRegistry" | "fetch"> {
+export interface WireSearchParams extends Omit<SearchParams, "authStorage" | "modelRegistry" | "settings" | "fetch"> {
 	fetchOnWorker?: WorkerFetch;
 }
 

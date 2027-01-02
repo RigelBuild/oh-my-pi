@@ -9,6 +9,7 @@ import {
 	type RpcSessionChangeSession,
 } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode";
 import { RpcSubagentRegistry, readRpcSubagentTranscript } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { RpcSubagentFrame, RpcSubagentSubscriptionLevel } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-types";
 import {
 	type SubagentEventPayload,
@@ -29,6 +30,7 @@ const registries: RpcSubagentRegistry[] = [];
 
 afterEach(() => {
 	for (const registry of registries.splice(0)) registry.dispose();
+	AgentRegistry.resetGlobalForTests();
 	for (const tempPath of tempPaths.splice(0)) removeSyncWithRetries(tempPath);
 });
 
@@ -113,6 +115,35 @@ describe("RPC subagent registry", () => {
 				compactionBoundaries: BOUNDARIES,
 			},
 		]);
+	});
+
+	test("reports the agent's creation time until it ends, and a new one when its id is reused", () => {
+		const { frames, registry, lifecycle, progress } = tracked("progress");
+		const register = (createdAt: number) =>
+			AgentRegistry.global().register({
+				id: "SubagentA",
+				displayName: "SubagentA",
+				kind: "sub",
+				session: null,
+				createdAt,
+			});
+
+		register(1_000);
+		lifecycle();
+		progress();
+		expect(registry.getSubagents()[0]?.createdAt).toBe(1_000);
+		// A lost worker's agent can leave the registry before its terminal frame.
+		AgentRegistry.global().unregister("SubagentA");
+		lifecycle({ status: "failed" });
+		expect(frames.at(-1)).toMatchObject({ payload: { status: "failed", createdAt: 1_000 } });
+
+		register(2_000);
+		lifecycle();
+		expect(registry.getSubagents()[0]?.createdAt).toBe(2_000);
+		// Started again without a terminal frame in between.
+		register(3_000);
+		lifecycle();
+		expect(frames.at(-1)).toMatchObject({ payload: { status: "started", createdAt: 3_000 } });
 	});
 
 	test.each<{ command: RpcSessionChangeCommand; session: Partial<RpcSessionChangeSession>; data: object }>([

@@ -1,9 +1,20 @@
 import { getEnvApiKey } from "@oh-my-pi/pi-ai";
+import type { Settings } from "../config/settings";
 import type { AgentStorageApi } from "../session/agent-storage";
 import { findCredential } from "./search/providers/utils";
+import { cfgParallelBaseUrl } from "./settings";
 
-const PARALLEL_API_URL = "https://api.parallel.ai";
-export const PARALLEL_SEARCH_URL = `${PARALLEL_API_URL}/v1/search`;
+const PARALLEL_DEFAULT_BASE_URL = "https://api.parallel.ai";
+
+/** The endpoint `settings` picks for requests that carry a Parallel key, or undefined for Parallel's own. */
+export function configuredParallelBaseUrl(settings: Settings): string | undefined {
+	return cfgParallelBaseUrl.get(settings)?.trim() || undefined;
+}
+
+/** Parallel's search endpoint under `baseUrl`, resolved as the native reader resolves its extract endpoint. */
+export function parallelSearchUrl(baseUrl = PARALLEL_DEFAULT_BASE_URL): string {
+	return `${baseUrl.replace(/\/+$/, "")}/v1/search`;
+}
 
 export interface ParallelUsageItem {
 	name?: string;

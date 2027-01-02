@@ -28,12 +28,13 @@ import { createRoot, isUiNode, resolveChildren, signal, type UiNode } from "@oh-
 import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { describeTree } from "@oh-my-pi/pi-tui/testing/corpus";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { getProjectDir, setProjectDir, TempDir } from "@oh-my-pi/pi-utils";
 import { NATIVE_DOCK, NATIVE_TAIL } from "../src/ui/shell/dock";
 import { initTheme } from "../src/ui/theme/service";
 import { createModeTerminal, type ModeTerminal } from "./helpers/mode-terminal";
 import { keyEvent } from "./helpers/input-harness";
 import { nativeShell } from "./helpers/native-shell";
+import { waitFor } from "./helpers/t-coding-agen-34";
 
 /** A node as the native backend describes it. */
 interface NativeNode {
@@ -105,6 +106,7 @@ const lifecycle = (
 
 describe("InteractiveMode tray", () => {
 	let tempDir: TempDir;
+	let originalProject: string;
 	let authStorage: AuthStorage;
 	let session: AgentSession;
 	let mode: InteractiveMode;
@@ -131,6 +133,10 @@ describe("InteractiveMode tray", () => {
 		trayFeature.set(true);
 		jobsFeature.set(false);
 		tempDir = TempDir.createSync("pi-tray-");
+		// The status line reads the project dir's repository: move it first, or the mode reads the checkout running the
+		// tests.
+		originalProject = getProjectDir();
+		setProjectDir(tempDir.path());
 		await Settings.init({ inMemory: true, cwd: tempDir.path(), overrides: { "startup.quiet": true } });
 		authStorage = await AuthStorage.create(path.join(tempDir.path(), "testauth.db"));
 		eventBus = new EventBus();
@@ -138,6 +144,8 @@ describe("InteractiveMode tray", () => {
 	});
 
 	afterEach(async () => {
+		// First: a failed teardown must not leave later test files in this process in the temp dir.
+		setProjectDir(originalProject);
 		for (const release of pending.splice(0)) release();
 		for (const id of ["TrayScan", "TrayReview", "TrayOld", "TrayNext", "TrayOther"])
 			AgentRegistry.global().unregister(id);
@@ -496,6 +504,7 @@ describe("InteractiveMode tray", () => {
 		hostAction(picker, "level", ThinkingLevel.High);
 		const item = "anthropic/claude-sonnet-4-6";
 		picker.handlers.onActivate?.(item, { type: "activate", key: "", item });
+		await waitFor(() => [agent, other].every(switched => switched.thinkingLevel === ThinkingLevel.High));
 
 		// The cards reflect the switch before either agent has answered using its new model.
 		expect(await label()).toBe("claude-sonnet-4-6 · high");
@@ -759,6 +768,8 @@ describe("InteractiveMode tray", () => {
 		const turn = agent.prompt("agent work");
 		await child.requested;
 		sub("TrayNext", { session: agent, status: "running" });
+		// Stop reads the tray's last build, which has to hold the agent.
+		await traySynced();
 		await agent.prompt("one more thing", { streamingBehavior: "steer" });
 		const warned = spyOn(mode, "showWarning");
 		const stopped = spyOn(agent, "abort");

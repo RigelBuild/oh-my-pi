@@ -16,6 +16,7 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { ExtensionRuntime } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { readRpcUsageReports } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-usage";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -713,6 +714,19 @@ describe("Claude saved-reset trigger integration", () => {
 			await sweep();
 			expect(targets).toHaveLength(1);
 			expect(listCalls()).toBe(1);
+		});
+
+		it("spends nothing when an RPC client reads the same usage", async () => {
+			const { session, coordinator, targets, sweep, listCalls } = heartbeat(claudeStatus(false));
+
+			expect(await readRpcUsageReports(session)).toMatchObject([{ account: { email: EMAIL } }]);
+			await coordinator.sweepPromise;
+			expect(targets).toEqual([]);
+			expect(listCalls()).toBe(0);
+
+			// The grant was there to spend: omp's own heartbeat salvages it.
+			await sweep();
+			expect(targets).toHaveLength(1);
 		});
 
 		it("lists no Claude account and salvages nothing when its usage report carries no reset inventory", async () => {

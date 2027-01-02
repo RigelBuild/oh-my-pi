@@ -310,7 +310,7 @@ function proxyGenerateImage(onMain: MainGenerateImage): ProviderImage {
 
 /** Worker side: a provider `webSearch` hook that runs on main; thread-bound services stay here. */
 function proxyWebSearch(onMain: MainWebSearch): ProviderSearch {
-	return ({ authStorage: _authStorage, modelRegistry: _modelRegistry, fetch, ...params }) => {
+	return ({ authStorage: _authStorage, modelRegistry: _modelRegistry, settings: _settings, fetch, ...params }) => {
 		const wire: WireSearchParams = fetch ? { ...params, fetchOnWorker: workerFetch(fetch) } : params;
 		return onMain(wire);
 	};

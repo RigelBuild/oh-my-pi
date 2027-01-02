@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setSystemTime, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -606,12 +606,23 @@ describe("ExtensionContext.startAgent", () => {
 
 	it("lists a finished agent's transcript as a parked, non-revivable subagent after a restart", async () => {
 		await start();
+		// Opening the transcript takes time: the agent is registered later than its header says.
+		const open = SessionManager.open;
+		vi.spyOn(SessionManager, "open").mockImplementation(async (...args) => {
+			setSystemTime(new Date(Date.now() - 5_000));
+			try {
+				return await open.apply(SessionManager, args);
+			} finally {
+				setSystemTime();
+			}
+		});
 		const settled = deliveries(1);
 		const { id } = await ctx.startAgent!({ name: "Persisted", task: "Summarize" }, async run => {
 			run.append(assistant("Summary written."));
 			return "Summary";
 		});
 		await settled;
+		const createdAt = AgentRegistry.global().get(id)!.createdAt;
 		const parentSessionFile = session!.sessionManager.getSessionFile()!;
 		const parent = session!.sessionManager;
 		parent.appendMessage(assistant("parent turn"));
@@ -622,6 +633,7 @@ describe("ExtensionContext.startAgent", () => {
 		const registry = AgentRegistry.global();
 		await registerPersistedSubagents(registry, parentSessionFile);
 		expect(registry.get(id)).toMatchObject({ kind: "sub", status: "parked", session: null, runsElsewhere: true });
+		expect(registry.get(id)?.createdAt).toBe(createdAt);
 		await expect(AgentLifecycleManager.global().ensureLive(id)).rejects.toThrow();
 	});
 

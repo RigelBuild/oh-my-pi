@@ -6,6 +6,7 @@ import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
 import * as imageResize from "@oh-my-pi/pi-coding-agent/utils/image-resize";
 import * as scraperUtils from "@oh-my-pi/pi-coding-agent/web/scrapers/utils";
 import { removeSyncWithRetries, Snowflake, spillIdOfFileName } from "@oh-my-pi/pi-utils";
+import { withEnv } from "../helpers/Ucodingagen4";
 import { artifactSession, resultText } from "../helpers/Ucodingagen5";
 import { mockFetch } from "../helpers/fetch-mock";
 
@@ -168,15 +169,16 @@ describe("read tool URL handling", () => {
 		expect(requestedUrls).not.toContain("https://example.com/llms.md");
 	});
 
-	it("prefers Parallel output over local HTML when configured", async () => {
-		const originalApiKey = process.env.PARALLEL_API_KEY;
-		process.env.PARALLEL_API_KEY = "test-parallel-key";
-		try {
-			const session = createSession({ "providers.fetch": "parallel" });
+	it.each([
+		[undefined, "https://api.parallel.ai/v1/extract"],
+		["https://eu.parallel.ai/", "https://eu.parallel.ai/v1/extract"],
+	])("prefers Parallel output over local HTML with base URL %p", async (baseUrl, endpoint) => {
+		await withEnv({ PARALLEL_API_KEY: "test-parallel-key", PARALLEL_BASE_URL: undefined }, async () => {
+			const session = createSession({ "providers.fetch": "parallel", "parallel.baseUrl": baseUrl });
 			const pageUrl = "https://example.com/parallel-page";
 			session.fetch = mockFetch(input => {
 				if (String(input) === pageUrl) return page(`<main>${"Local parallel-page prose. ".repeat(8)}</main>`);
-				if (String(input) !== "https://api.parallel.ai/v1/extract") return notFound();
+				if (String(input) !== endpoint) return notFound();
 				return Response.json({
 					extract_id: "extract-fetch-1",
 					results: [{ url: pageUrl, title: "Parallel Page", excerpts: ["Parallel-rendered content. ".repeat(8)] }],
@@ -190,9 +192,7 @@ describe("read tool URL handling", () => {
 			expect(result.details?.method).toBe("parallel");
 			expect(text).toContain("Parallel-rendered content");
 			expect(text).not.toContain("Local parallel-page prose");
-		} finally {
-			restoreKey("PARALLEL_API_KEY", originalApiKey);
-		}
+		});
 	});
 
 	it.each([200, 503])("uses Firecrawl over local HTML after initial status %i", async initialStatus => {

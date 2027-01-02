@@ -1,6 +1,7 @@
 import type { Api, AuthStorage, FetchImpl, Model } from "@oh-my-pi/pi-ai";
 import type { ConfiguredThinkingLevel } from "../../../utils/render-utils";
 import type { ModelRegistry } from "../../../config/model-registry";
+import type { Settings } from "../../../config/settings";
 import type { StructuredQuery } from "../query";
 import type { SearchProviderId, SearchResponse } from "../types";
 
@@ -71,6 +72,11 @@ export interface SearchParams {
 	thinkingLevel?: ConfiguredThinkingLevel;
 	/** Provider/model transport settings used by native search endpoints. */
 	modelRegistry: ModelRegistry;
+	/**
+	 * The calling session's settings (an ACP session's project, a subagent overlay), not the process global.
+	 * Absent when a worker's search runs in an extension hook on main.
+	 */
+	settings?: Settings;
 	/** Whether the selected model came from an explicit role-chain entry. */
 	explicit?: boolean;
 	/**

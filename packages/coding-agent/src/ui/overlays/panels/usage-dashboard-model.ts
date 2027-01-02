@@ -15,8 +15,7 @@ import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
 import { formatCodexUsageReportLabel } from "../../../slash-commands/helpers/active-oauth-account";
 import { formatRemainingOnlyTotal, isUsedOnlyAbsoluteAmount } from "../../../slash-commands/helpers/usage-amounts";
 import {
-	bindExhaustedUsageWindows,
-	collapseSharedUsageReports,
+	displayUsageReports,
 	formatLimitTitle,
 	summarizeUsageCredits,
 	summarizeUsageResetCredits,
@@ -202,7 +201,7 @@ export function buildProviderCards(
 	unavailable: readonly UnavailableUsageAccount[] = [],
 ): ProviderCard[] {
 	const byProvider = new Map<string, UsageReport[]>();
-	for (const report of bindExhaustedUsageWindows(collapseSharedUsageReports([...reports]))) {
+	for (const report of displayUsageReports([...reports])) {
 		let list = byProvider.get(report.provider);
 		if (!list) byProvider.set(report.provider, (list = []));
 		list.push(report);

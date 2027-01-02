@@ -139,6 +139,7 @@ export async function startExtensionAgent(
 			id,
 			displayName: id,
 			kind: "sub",
+			createdAt: transcript.createdAt,
 			parentId: ownerId,
 			session: null,
 			sessionFile,

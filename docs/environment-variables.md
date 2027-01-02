@@ -458,6 +458,7 @@ therefore completes through the paste-code path.
 | `KAGI_API_KEY`                                      | Kagi search provider                                                                                                                                           |
 | `JINA_API_KEY`                                      | Jina search provider                                                                                                                                           |
 | `PARALLEL_API_KEY`                                  | Parallel search provider; without a key, searches through Stencil Cloud with a Stencil credential, else the keyless public MCP (see below)                      |
+| `PARALLEL_BASE_URL`                                 | Parallel API endpoint for requests with a Parallel key; fallback for `parallel.baseUrl`                                                                         |
 | `OLLAMA_CLOUD_API_KEY`                              | Ollama web search provider                                                                                                                                     |
 | `SEARXNG_ENDPOINT`, `SEARXNG_TOKEN`                 | SearXNG endpoint and optional bearer token; fallbacks for `searxng.endpoint` / `searxng.token`, used when the setting is unset, `null`, or blank               |
 | `SEARXNG_BASIC_USERNAME`, `SEARXNG_BASIC_PASSWORD`  | SearXNG HTTP Basic Auth credentials; fallbacks used only when the matching `searxng.basic*` setting is unset or `null` (an empty string is a valid credential) |
@@ -670,12 +671,14 @@ These affect where coding-agent stores data and which process-local settings ove
 | `CLAUDE_BASH_NO_CI`        | Legacy alias fallback for `PI_BASH_NO_CI`                                                                                            |
 | `PI_BASH_NO_LOGIN`         | Non-empty value disables POSIX login-shell mode (`-c` instead of `-l -c`) and adds PowerShell `-NoProfile`; cmd.exe always uses `/c` |
 | `CLAUDE_BASH_NO_LOGIN`     | Legacy alias fallback for `PI_BASH_NO_LOGIN`                                                                                         |
-| `PI_SHELL_PREFIX`          | Optional command prefix wrapper                                                                                                      |
-| `CLAUDE_CODE_SHELL_PREFIX` | Legacy alias fallback for `PI_SHELL_PREFIX`                                                                                          |
+| `PI_SHELL_PREFIX`          | Text put in front of the command as is, for tools that take a program and its arguments (`strace -f`)                                |
+| `CLAUDE_CODE_SHELL_PREFIX` | Claude Code wrapper, used when `PI_SHELL_PREFIX` is unset or empty; gets the whole command line as one argument (see below)          |
 | `VISUAL`                   | Preferred external editor command                                                                                                    |
 | `EDITOR`                   | Fallback external editor command                                                                                                     |
 
-`PI_BASH_NO_CI`, `PI_BASH_NO_LOGIN`, and `PI_SHELL_PREFIX` use their `CLAUDE_*` aliases when the canonical variable is unset or empty. These controls use non-empty string checks, not boolean parsing: even `0` or `false` activates the corresponding no-CI/no-login control.
+`PI_BASH_NO_CI` and `PI_BASH_NO_LOGIN` use their `CLAUDE_*` aliases when the canonical variable is unset or empty. These controls use non-empty string checks, not boolean parsing: even `0` or `false` activates the corresponding no-CI/no-login control.
+
+The two prefix variables wrap commands differently. `PI_SHELL_PREFIX="strace -f"` runs `strace -f <command>`, so in `a; b` only `a` goes through the wrapper. `CLAUDE_CODE_SHELL_PREFIX=/path/to/wrapper.sh` follows Claude Code and runs `/path/to/wrapper.sh '<command>'`: the wrapper reads the whole command line from `$1` and must run it with a shell, for example `exec bash -c "$1"`. The command then runs in the wrapper's own shell, so variables it exports do not carry over to the next `bash` call.
 
 ### Set for session commands
 

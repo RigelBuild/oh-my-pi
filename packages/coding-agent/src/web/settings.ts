@@ -54,6 +54,20 @@ export const cfgExaSearchDelayMs = register({
 	},
 });
 
+export const cfgParallelBaseUrl = register({
+	id: "parallel.baseUrl",
+	type: "string",
+	default: undefined,
+	env: { name: "PARALLEL_BASE_URL", fallback: "blank" },
+	ui: {
+		tab: "providers",
+		group: "Services",
+		label: "Parallel Base URL",
+		description:
+			"API endpoint for searches and page reads that use your Parallel key, such as https://eu.parallel.ai to have them processed in the EU",
+	},
+});
+
 // SearXNG
 export const cfgSearxngEndpoint = register({
 	id: "searxng.endpoint",

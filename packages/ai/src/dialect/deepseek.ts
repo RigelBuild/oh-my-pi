@@ -47,7 +47,7 @@ const ENCODER_TOKEN_OPENER: MarkupOpener = { head: "<", tail: `｜[${ENCODER_TOK
  * half of file copies). Restored from there too; never written there.
  */
 export const DEEPSEEK_MOVED_MARKUP: readonly MarkupOpener[] = [
-	{ head: "(?<=<)｜", tail: `[${ENCODER_TOKEN_BODY}]{1,64}｜>` },
+	{ head: "(?<=<)｜", tail: `\\/?[${ENCODER_TOKEN_BODY}]{1,64}｜>` },
 	{ head: "<\\/?", tail: "[｜|]DSML[｜|]" },
 ];
 /** Stands for any token of that shape the scanner has no name for; dropped like the named control tokens. */
@@ -1071,10 +1071,24 @@ export const DEEPSEEK_MARKUP: readonly MarkupOpener[] = (() => {
 /**
  * What DeepSeek's encoder reads as special tokens in message text, and V4.1's
  * rejects outright: any fullwidth-bar `<｜…｜>` token and the bare `｜DSML｜`
- * tool-call token. ASCII spellings (`<|EOT|>`, `<think>`) are common in
- * ordinary text and are not tokens to it.
+ * tool-call token. Broken even in text omp renders itself, so spellings an
+ * in-band dialect writes on purpose (`<think>`) belong in
+ * {@link DEEPSEEK_PROMPT_MARKUP} instead.
  */
 export const DEEPSEEK_ENCODER_MARKUP: readonly MarkupOpener[] = [ENCODER_TOKEN_OPENER, { head: "｜", tail: "DSML｜" }];
+
+/**
+ * Everything that is structure in a DeepSeek prompt: {@link DEEPSEEK_ENCODER_MARKUP},
+ * the tokenizer's other added tokens (R1 to V4.1), and the plain-text tags of
+ * V4's prompt template.
+ */
+export const DEEPSEEK_PROMPT_MARKUP: readonly MarkupOpener[] = [
+	...DEEPSEEK_ENCODER_MARKUP,
+	{ head: "<", tail: "\\/?(?:tool_result>|think>|dsml:)" },
+	{ head: "<", tail: "\\|(?:EOT|place_holder_mm_span_\\d+)\\|>" },
+	// `<｜/box｜>` and its siblings; `<｜/table>｜` is spelled that way in the tokenizer.
+	{ head: "<", tail: "｜\\/[a-z]{1,16}(?:｜>|>｜)" },
+];
 
 const definition: DialectDefinition = {
 	dialect: "deepseek",

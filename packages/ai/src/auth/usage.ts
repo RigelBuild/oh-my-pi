@@ -795,6 +795,10 @@ export class UsageService implements UsageApi {
 		if (this.#deps.store.coversUsage?.(provider, credential) ?? true) {
 			const storeIngest = this.#deps.store.ingestUsageReport?.bind(this.#deps.store);
 			if (storeIngest) {
+				// The store can serve this as a report of its own, past the tagging local probes get.
+				const credentialId =
+					options?.credentialId ?? this.#deps.affinity.get(provider, options?.sessionId)?.credentialId;
+				if (credentialId !== undefined) metadata.credentialId = credentialId;
 				const ingested = storeIngest(provider, credential, report);
 				if (ingested) this.#usageHeaderIngestAt.set(cacheKey, now);
 				return ingested;
@@ -1134,6 +1138,11 @@ export class UsageService implements UsageApi {
 			const resolvedApiKey = await this.#deps.overrides.resolve(credential.key);
 			if (!resolvedApiKey) return null;
 			usageCredential.apiKey = resolvedApiKey;
+			const request = usageRequest(provider, usageCredential, baseUrl);
+			request.credentialId = this.#deps.pool
+				.entries(provider)
+				.find(entry => entry.credential.type === "api_key" && entry.credential.key === credential.key)?.id;
+			return request;
 		}
 		return usageRequest(provider, usageCredential, baseUrl);
 	}
