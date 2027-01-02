@@ -35,15 +35,15 @@ use crate::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct FileEntry {
-	id:            gix::ObjectId,
-	mode:          Mode,
+pub(super) struct FileEntry {
+	pub(super) id:            gix::ObjectId,
+	pub(super) mode:          Mode,
 	/// Index entry carries git's intent-to-add flag (`git add -N`): the path
 	/// is promised but has no staged content yet.
-	intent_to_add: bool,
+	pub(super) intent_to_add: bool,
 }
 impl FileEntry {
-	const fn new(id: gix::ObjectId, mode: Mode) -> Self {
+	pub(super) const fn new(id: gix::ObjectId, mode: Mode) -> Self {
 		Self { id, mode, intent_to_add: false }
 	}
 }
@@ -156,147 +156,6 @@ impl GitRepo {
 			Err(Error::PatchFailed { .. } | Error::Conflict { .. }) => Ok(false),
 			Err(err) => Err(err),
 		}
-	}
-
-	/// Prepare the shared index before publishing a selective commit. The
-	/// caller holds the returned lock across the HEAD compare-and-swap.
-	pub(super) fn prepare_commit_index(
-		repo: &gix::Repository,
-		selection: &str,
-		hook_patch: &str,
-		parent_commit: Option<gix::hash::ObjectId>,
-	) -> Result<(gix::lock::File, Vec<String>)> {
-		let selection = parse_patch(selection).map_err(ApplyFailure::into_error)?;
-		let hook_patches = if hook_patch.is_empty() {
-			Vec::new()
-		} else {
-			parse_patch(hook_patch).map_err(ApplyFailure::into_error)?
-		};
-		let lock = lock_index(repo, None).map_err(|err| {
-			Error::backend("git commit: could not lock the shared index; commit not published", err)
-		})?;
-		let index = load_index_or_head(repo, "git commit read shared index")?;
-		super::mutate::reject_unmerged_index(&index, "git commit")?;
-		let mut state = index_state_map(&index);
-		// The locked index as read, untouched by this loop: rename evidence must
-		// come from it, not from entries this selection already applied. Built
-		// only for a patch that fails both apply tests.
-		let mut original_index = None;
-		let mut kept = BTreeSet::new();
-		// Read only for a moved path: the parent commit holds the blob a
-		// staged `git mv` left under the new path.
-		let mut parent_tree = None;
-		for patch in selection.iter().chain(&hook_patches) {
-			let paths = [patch.old_path.as_deref(), patch.new_path.as_deref()];
-			if paths.iter().flatten().any(|path| kept.contains(path)) {
-				continue;
-			}
-			let options = ApplyOptions { cached: true, ..Default::default() };
-			let patches = std::slice::from_ref(patch);
-			match apply_patches_to_map(repo, &mut state, patches, &options) {
-				Ok(()) => continue,
-				Err(Error::PatchFailed { .. } | Error::Conflict { .. }) => {},
-				Err(err) => return Err(err),
-			}
-			// The selected change may already be staged. Test its reverse on
-			// just the affected entries without changing the real update.
-			let mut affected = paths
-				.into_iter()
-				.flatten()
-				.filter_map(|path| {
-					state
-						.get_key_value(path)
-						.map(|(path, entry)| (path.clone(), entry.clone()))
-				})
-				.collect();
-			let reverse = ApplyOptions { reverse: true, ..options };
-			match apply_patches_to_map(repo, &mut affected, patches, &reverse) {
-				Ok(()) => continue,
-				Err(Error::PatchFailed { .. } | Error::Conflict { .. }) => {},
-				Err(err) => return Err(err),
-			}
-			// A staged `git mv` of a selected path fails both tests: the
-			// forward patch sees the entry already at the new path, the
-			// reverse does not find the edited content there. If the index
-			// staged only the rename, adopting the committed blob loses no
-			// staged edits. Per-path selections emit deletions and additions
-			// separately, so match a selected deletion to a unique removed
-			// parent entry and a unique added index entry with its blob and mode.
-			// Otherwise keep the staged destination as-is (issue #20298).
-			let original = &*original_index.get_or_insert_with(|| index_state_map(&index));
-			let is_same_path_conflict = patch.old_path.is_some() && patch.old_path == patch.new_path;
-			if !is_same_path_conflict
-				&& let Some(new_path) = patch.new_path.as_deref()
-				&& let Some(parent) = parent_commit
-				&& let Some(staged) = original.get(new_path)
-				&& !staged.intent_to_add
-				&& state.get(new_path) == Some(staged)
-			{
-				if parent_tree.is_none() {
-					let tree = super::mutate::commit_tree(repo, &parent)?;
-					parent_tree = Some(tree_map(repo, tree)?);
-				}
-				let old_tree = parent_tree.as_ref().expect("parent tree loaded");
-				let own_old = patch.old_path.as_deref();
-				let matches_staged =
-					|entry: &FileEntry| entry.id == staged.id && entry.mode == staged.mode;
-				let mut deleted = old_tree
-					.iter()
-					.filter(|(path, entry)| !original.contains_key(*path) && matches_staged(entry));
-				let renamed = !old_tree.contains_key(new_path)
-					&& deleted.next().is_some_and(|(source, _)| match own_old {
-						Some(old) => old == source.as_str(),
-						None => selection.iter().any(|other| {
-							other.new_path.is_none() && other.old_path.as_ref() == Some(source)
-						}),
-					})
-					&& deleted.next().is_none()
-					&& !original.iter().any(|(path, entry)| {
-						path != new_path
-							&& !entry.intent_to_add
-							&& matches_staged(entry)
-							&& !old_tree.contains_key(path)
-					});
-				if renamed {
-					// Text patches carry no `index` line, so the committed blob
-					// is reconstructed by applying the patch to its parent
-					// preimage; this yields the same blob the commit tree holds.
-					let committed = (|| {
-						let mut probe = BTreeMap::new();
-						if let Some(old_path) = patch.old_path.as_deref()
-							&& let Some(base) = old_tree.get(old_path)
-						{
-							probe.insert(old_path.to_owned(), base.clone());
-						}
-						let forward = ApplyOptions { cached: true, ..Default::default() };
-						apply_patches_to_map(repo, &mut probe, std::slice::from_ref(patch), &forward)?;
-						Ok::<_, Error>(
-							patch
-								.new_path
-								.as_deref()
-								.and_then(|path| probe.get(path).cloned()),
-						)
-					})()
-					.ok()
-					.flatten();
-					if let Some(entry) = committed {
-						state.insert(new_path.to_owned(), entry);
-						continue;
-					}
-				}
-			}
-			kept.extend(paths.into_iter().flatten());
-		}
-		let notes = kept
-			.into_iter()
-			.map(|path| {
-				format!(
-					"{path}: its shared-index entry holds someone else's staged changes and was left \
-					 as is; inspect `git diff --cached` before committing it."
-				)
-			})
-			.collect();
-		Ok((prepare_index_map(repo, &state, None, Some(&index), lock)?, notes))
 	}
 
 	/// Stage selected hunks from a supplied or freshly generated worktree diff.
@@ -1283,25 +1142,32 @@ fn reject_file_directory_conflicts(
 		if !state.contains_key(path) {
 			continue;
 		}
-		let conflict = path
-			.match_indices('/')
-			.map(|(at, _)| &path[..at])
-			.find(|dir| state.contains_key(*dir))
-			.or_else(|| {
-				let prefix = format!("{path}/");
-				state
-					.range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
-					.next()
-					.is_some_and(|(child, _)| child.starts_with(&prefix))
-					.then_some(path)
-			});
-		if let Some(conflict) = conflict {
+		if let Some(conflict) = file_directory_conflict(state, path) {
 			return Err(Error::PatchFailed {
 				message: format!("'{conflict}' appears as both a file and as a directory"),
 			});
 		}
 	}
 	Ok(())
+}
+
+/// The path that would be both a file and a directory with `path` in `state`.
+pub(super) fn file_directory_conflict<'a>(
+	state: &BTreeMap<String, FileEntry>,
+	path: &'a str,
+) -> Option<&'a str> {
+	path
+		.match_indices('/')
+		.map(|(at, _)| &path[..at])
+		.find(|dir| state.contains_key(*dir))
+		.or_else(|| {
+			let prefix = format!("{path}/");
+			state
+				.range::<str, _>((Bound::Included(prefix.as_str()), Bound::Unbounded))
+				.next()
+				.is_some_and(|(child, _)| child.starts_with(&prefix))
+				.then_some(path)
+		})
 }
 
 fn gitlink_id(patch: &FilePatch, kind: u8) -> Result<gix::ObjectId> {
@@ -1807,7 +1673,7 @@ fn previous_stash_from_log(log: &[u8]) -> Option<(gix::ObjectId, &[u8])> {
 	Some((previous, &log[..start]))
 }
 
-fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
+pub(super) fn blob_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
 	repo
 		.find_blob(id)
 		.map(|blob| blob.data.clone())
@@ -1826,7 +1692,7 @@ fn index_map_at(
 	Ok(load_index_at(repo, index_path)?.map_or_default(|index| index_state_map(&index)))
 }
 
-fn index_state_map(index: &gix::index::State) -> BTreeMap<String, FileEntry> {
+pub(super) fn index_state_map(index: &gix::index::State) -> BTreeMap<String, FileEntry> {
 	let mut map = BTreeMap::new();
 	for entry in index.entries() {
 		if entry.stage() == gix::index::entry::Stage::Unconflicted {
@@ -1841,7 +1707,10 @@ fn index_state_map(index: &gix::index::State) -> BTreeMap<String, FileEntry> {
 	map
 }
 
-fn tree_map(repo: &gix::Repository, tree: gix::ObjectId) -> Result<BTreeMap<String, FileEntry>> {
+pub(super) fn tree_map(
+	repo: &gix::Repository,
+	tree: gix::ObjectId,
+) -> Result<BTreeMap<String, FileEntry>> {
 	let index = repo
 		.index_from_tree(&tree)
 		.map_err(|err| Error::backend("git read tree", err))?;
@@ -2065,7 +1934,7 @@ fn write_index_map_at(
 	Ok(())
 }
 
-fn prepare_index_map(
+pub(super) fn prepare_index_map(
 	repo: &gix::Repository,
 	map: &BTreeMap<String, FileEntry>,
 	index_path: Option<&Path>,
@@ -2599,16 +2468,12 @@ mod tests {
 				})
 				.expect("apply selection");
 			let (_, notes) = repository
-				.commit_reconciled(
-					"selective commit",
-					&crate::CommitOptions {
-						index_path: Some(index),
-						expected_head: Some(expected_head),
-						no_verify: true,
-						..Default::default()
-					},
-					&selection,
-				)
+				.commit_reconciled("selective commit", &crate::CommitOptions {
+					index_path: Some(index),
+					expected_head: Some(expected_head),
+					no_verify: true,
+					..Default::default()
+				})
 				.unwrap_or_else(|error| panic!("{label}: {error}"));
 			assert_eq!(git(root, &["show", "HEAD:new.txt"]), "committed\n", "{label}");
 			if label == "unique move" {
@@ -2680,7 +2545,7 @@ mod tests {
 			..Default::default()
 		};
 		let (sha, notes) = repository
-			.commit_reconciled("selective commit", &options, selection)
+			.commit_reconciled("selective commit", &options)
 			.expect("commit on reftable");
 		assert!(notes.is_empty(), "{notes:?}");
 		assert_eq!(git(root, &["rev-parse", "HEAD"]).trim(), sha);
@@ -2689,7 +2554,7 @@ mod tests {
 		assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
 
 		// The draft's HEAD is gone now: publishing it again must refuse.
-		let stale = repository.commit_reconciled("again", &options, selection);
+		let stale = repository.commit_reconciled("again", &options);
 		assert!(matches!(stale, Err(Error::HeadMoved { .. })), "{stale:?}");
 
 		// Drafts capture worktree bytes in their git form: the clean conversion

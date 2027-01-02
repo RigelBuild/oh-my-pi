@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Lines added at the end of a file are no longer staged a second time when an agent commits them after you staged all or some of them ([#24717](https://github.com/can1357/oh-my-pi/pull/24717) by [@ArcueidMP](https://github.com/ArcueidMP)).
 - One-shot Public Web searches such as `omp q --model web/public "query"` now exit as soon as their results print instead of about 5 seconds later ([#24245](https://github.com/can1357/oh-my-pi/pull/24245) by [@jorgoose](https://github.com/jorgoose)).
 - A completed subagent's response in Agent Hub activity now shows the success marker instead of a running spinner ([#24239](https://github.com/can1357/oh-my-pi/pull/24239) by [@jorgoose](https://github.com/jorgoose)).
 - OpenCode commands in `.opencode/commands` now show their frontmatter description in the slash command list and ACP commands ([#24234](https://github.com/can1357/oh-my-pi/pull/24234) by [@jorgoose](https://github.com/jorgoose)).
