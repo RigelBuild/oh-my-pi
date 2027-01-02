@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `VcsGitRepo.commitReconciled` no longer takes the selection patch: call `commitReconciled(message, options, signal)`
+
 ### Changed
 
 - Patch edits find exact and whitespace-only hunk matches faster on large files ([#23025](https://github.com/can1357/oh-my-pi/pull/23025) by [@itskaism](https://github.com/itskaism)).

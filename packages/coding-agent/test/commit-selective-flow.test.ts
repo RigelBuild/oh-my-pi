@@ -481,6 +481,30 @@ describe("selective commit flow", () => {
 		expect(await repo.git("status", "--short")).toBe("");
 	});
 
+	it.each([
+		{ name: "only some of the committed lines", staged: "one\ntwo\n", index: "one\ntwo\nthree\n" },
+		{
+			name: "the committed lines and the user's",
+			staged: "one\ntwo\nthree\nuser\n",
+			index: "one\ntwo\nthree\nuser\n",
+		},
+		{ name: "only the user's lines", staged: "one\nuser\n", index: "one\ntwo\nthree\nuser\n" },
+	])("stages no committed line twice when $name were staged at the end of a file", async ({ staged, index }) => {
+		const repo = await emptyRepo();
+		await repo.seed({ "notes.txt": "one\n" });
+		const committed = "one\ntwo\nthree\n";
+		await repo.edit({ "notes.txt": committed });
+		await Bun.write(repo.at("notes.txt"), staged);
+		await repo.git("add", "notes.txt");
+		await Bun.write(repo.at("notes.txt"), committed);
+
+		const outcome = await repo.commit(await repo.draft(), "docs: added lines");
+
+		expect(await repo.git("show", "HEAD:notes.txt")).toBe(committed);
+		expect(await repo.git("show", ":notes.txt")).toBe(index);
+		expect(outcome.indexNotes).toEqual([]);
+	});
+
 	posixOnly("follows a hook's rewrite of lines that were staged already", async () => {
 		const repo = await emptyRepo();
 		await repo.seed({ "notes.txt": "one\n" });

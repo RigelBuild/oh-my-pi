@@ -18,6 +18,7 @@ mod open;
 mod passive;
 mod patch;
 mod read;
+mod reconcile;
 use std::{
 	path::{Path, PathBuf},
 	sync::OnceLock,

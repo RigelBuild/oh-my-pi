@@ -202,10 +202,10 @@ export async function commitSelection(
 					allowEmpty: request.allowEmpty ?? false,
 					hookSession: context.hookSession,
 				};
-				// An empty selection has no patch to reconcile; the private index already holds HEAD's tree.
+				// An empty selection has nothing to reconcile; the private index already holds HEAD's tree.
 				committed =
 					patches.length > 0
-						? await repo.commitReconciled(message, commitOptions, joined, context.signal)
+						? await repo.commitReconciled(message, commitOptions, context.signal)
 						: { sha: await repo.commitCreate(message, commitOptions, context.signal), indexNotes: [] };
 				base = head;
 			} catch (error) {
