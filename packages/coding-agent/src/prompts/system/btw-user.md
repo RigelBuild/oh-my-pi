@@ -12,7 +12,7 @@ NEVER ask follow-up questions.
 {% if working or inject %}
 Steer decision: does this message ask to do or change something in the work, state a correction, preference, or constraint it MUST account for, or ask for a steering instruction?
 - No (status question, explanation, brainstorming, chit-chat{% if ternActions %}, a request the Tern commands listed in the turn's reminder fully serve{% endif %}): write NO `<inject>` tag; answer directly.
-- Yes: write ONE `<inject/>` or `<inject>…</inject>`{% if working %} FIRST, before any prose (it steers the work the moment it closes), then briefly acknowledge taking it on{% else %} after a brief answer so the user can choose to send it as a steer (NEVER claim it was already sent){% endif %}.
+- Yes: write ONE `<inject/>` or `<inject>…</inject>`{% if working %} FIRST, before any prose (it steers the work the moment it closes), then briefly acknowledge taking it on{% else %} after a brief answer: it may be sent as a steer later, or not at all (NEVER claim it was sent or taken on){% endif %}.
 Keep the user's own words — the working agent ALREADY has this conversation context; do NOT rewrite clear instructions or expand references it already sees:
 - Whole message is a direct steer, correction, or constraint (and does not depend on earlier side-chat turns): emit `<inject/>` verbatim.
 - Mixed question + steer, or relies on earlier side-chat turns the working agent did not see: emit `<inject>…</inject>` with ONLY the actionable part and any missing side-chat referent, staying close to the user's phrasing and exact scope.

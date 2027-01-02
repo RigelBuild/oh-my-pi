@@ -31,14 +31,14 @@ export function renderBtwSteerPrompt(conversation: string): string {
 	return prompt.render(btwSteerPrompt, { conversation });
 }
 
-/** Start a new topic headed by `title` when given, or append a follow-up turn to `previous`. */
+/** Start an aside or `/btw` topic, or append a follow-up to `previous` without changing its identity. */
 export function beginBtwTurn(
 	question: string,
 	leafId: string | null,
 	previous?: BtwHistoryRecord,
-	images?: ImageContent[],
-	title?: string,
+	options?: { images?: ImageContent[]; title?: string; aside?: true },
 ): BtwTurnStart {
+	const { images, title, aside } = options ?? {};
 	const now = Date.now();
 	const turn: BtwHistoryTurn = {
 		question,
@@ -50,7 +50,7 @@ export function beginBtwTurn(
 	};
 	const record: BtwHistoryRecord = previous
 		? { ...previous, followUps: [...(previous.followUps ?? []), turn] }
-		: { ...turn, id: Snowflake.next(), leafId, ...(title ? { title } : {}) };
+		: { ...turn, id: Snowflake.next(), leafId, ...(title ? { title } : {}), ...(aside ? { aside } : {}) };
 	const history = previous ? getBtwTurns(previous) : undefined;
 	// A cancelled/failed transport may still be unwinding. Start a fresh
 	// lineage after that boundary, while successful follow-ups share one.

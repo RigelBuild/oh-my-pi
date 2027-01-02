@@ -31,9 +31,9 @@ import { getKeybindings } from "../../../config/keybindings/keybindings";
 import { actionKey } from "../../keys/hints";
 import { btwQuestionText } from "./btw-question";
 
-/** `btw.inject` hooks, given while injecting is on for this view. */
+/** How the sheet shows and sends `<inject>` blocks. */
 export interface BtwHistoryInject {
-	/** How a finished turn's closed `<inject>` block shows: apart while pending or sent, plain when undefined. */
+	/** How a turn's `<inject>` block shows: apart while pending or sent, plain when undefined. */
 	state(record: BtwHistoryRecord, turnIndex: number): BtwInjectState | undefined;
 	/** Whether the inject key may send the record's latest block now. */
 	canSend(record: BtwHistoryRecord): boolean;
@@ -294,7 +294,7 @@ export class BtwHistoryModel implements DictationTarget {
 		const inject = this.options.inject;
 		const parts = inject ? splitBtwInject(turn.answer) : undefined;
 		if (!inject || !parts) return undefined;
-		const state = turn.status === "running" ? "pending" : parts.closed ? inject.state(record, index) : undefined;
+		const state = turn.status === "running" || parts.closed ? inject.state(record, index) : undefined;
 		return state && { parts, state };
 	}
 

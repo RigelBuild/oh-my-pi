@@ -5324,6 +5324,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		onHide?.();
 	}
 
+	/** Whether a plan review awaits an answer, or its answer is still being carried out: an approval's turn is not queued yet. */
+	hasUnsettledPlanReview(): boolean {
+		return this.#pendingPlanReview !== undefined || this.#planReviewOwner !== undefined;
+	}
+
 	/** The open plan review awaiting an answer, as `plan_review_requested` reported it: backs `ctx.getPendingPlanReview`. */
 	getPendingPlanReview(): PlanReviewRequestedEvent | undefined {
 		const request = this.#pendingPlanReview?.request;
@@ -8344,8 +8349,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		return this.#tangents.dispatch(work, start);
 	}
 
-	submitBtwFollowUp(question: string, images?: ImageContent[]): Promise<boolean> {
-		return this.#btwController.submitFollowUp(question, images);
+	submitBtwFollowUp(message: BtwSpanMessage): Promise<boolean> {
+		return this.#btwController.submitFollowUp(message);
 	}
 
 	stageBtwAside(message: BtwSpanMessage): BtwAsideStage | undefined {

@@ -18,6 +18,8 @@ export interface BtwHistoryTurn {
 export interface BtwHistoryRecord extends BtwHistoryTurn {
 	id: string;
 	leafId: string | null;
+	/** The topic began as a mid-run aside rather than an explicit `/btw`. */
+	readonly aside?: true;
 	/** Display heading for the topic, e.g. `/sitrep`; `question` keeps the full text sent to the model. */
 	title?: string;
 	followUps?: readonly BtwHistoryTurn[];

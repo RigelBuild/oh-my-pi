@@ -18,6 +18,8 @@
 
 ### Fixed
 
+- With `steeringTarget: aside`, what a follow-up on an aside asks for now steers the agent by itself, and starts it if its run has ended, instead of waiting for a click or `Alt+I`. During a plan review or a turn-end question it is sent afterwards ([#25443](https://github.com/can1357/oh-my-pi/issues/25443)).
+- In Tern, asides saved by this version stay `aside` cards when you resume a session instead of turning into `/btw` cards ([#25463](https://github.com/can1357/oh-my-pi/issues/25463)).
 - Lines added at the end of a file are no longer staged a second time when an agent commits them after you staged all or some of them ([#24717](https://github.com/can1357/oh-my-pi/pull/24717) by [@ArcueidMP](https://github.com/ArcueidMP)).
 - One-shot Public Web searches such as `omp q --model web/public "query"` now exit as soon as their results print instead of about 5 seconds later ([#24245](https://github.com/can1357/oh-my-pi/pull/24245) by [@jorgoose](https://github.com/jorgoose)).
 - A completed subagent's response in Agent Hub activity now shows the success marker instead of a running spinner ([#24239](https://github.com/can1357/oh-my-pi/pull/24239) by [@jorgoose](https://github.com/jorgoose)).

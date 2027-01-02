@@ -1790,12 +1790,11 @@ export class InputController {
 			// Enter does nothing); commands and shell drafts run as usual.
 			if (this.ctx.isBtwFocused && !text.startsWith("/") && !isCommandDraft(text, richText)) {
 				if (text || richText?.length)
-					await this.#submitBtwFollowUp(
-						richTextToLlmText(richText ?? text, { obfuscator: this.ctx.session.obfuscator }),
-						richText,
-						inputImages,
-						inputImageLinks,
-					);
+					await this.#submitBtwFollowUp({
+						question: richTextToLlmText(richText ?? text, { obfuscator: this.ctx.session.obfuscator }),
+						images: inputImages,
+						draft: { text, richText, imageLinks: inputImageLinks },
+					});
 				return;
 			}
 
@@ -2292,15 +2291,11 @@ export class InputController {
 	}
 
 	/** Sends a draft (and its attachments) to the focused `/btw` note's topic; gives it back when none started. */
-	async #submitBtwFollowUp(
-		text: string,
-		richText?: readonly RichTextPart[],
-		images?: ImageContent[],
-		imageLinks?: (string | undefined)[],
-	): Promise<void> {
+	async #submitBtwFollowUp(message: BtwSpanMessage): Promise<void> {
 		this.#clearDraft();
-		if (await this.ctx.submitBtwFollowUp(text, images)) return;
-		restoreDetachedDraft(this.ctx.composer, richText ?? text, images, imageLinks);
+		if (await this.ctx.submitBtwFollowUp(message)) return;
+		const { text, richText, imageLinks } = message.draft;
+		restoreDetachedDraft(this.ctx.composer, richText ?? text, message.images, imageLinks);
 	}
 
 	/** Put back a submission the editor reset on Enter, unless a newer draft took its place. */

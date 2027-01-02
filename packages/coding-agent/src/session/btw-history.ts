@@ -35,7 +35,7 @@ const recordSchema = type({
 	...turnFields,
 	id: "string > 0",
 	leafId: "string | null",
-	// `title` lives in the `entry-<id>.title` sidecar: older builds reject unknown record keys.
+	// Topic metadata lives beside the JSON: older builds reject unknown record keys.
 	"followUps?": turnSchema.array(),
 	"+": "reject",
 });
@@ -54,13 +54,13 @@ function parseRecord(value: unknown): BtwHistoryRecord {
 export type SavedBtwTurn = Omit<BtwHistoryTurn, "thinking">;
 
 /** A topic in its released shape, on disk and for RPC hosts, which both reject unknown keys. */
-export type SavedBtwRecord = Omit<BtwHistoryRecord, "title" | "thinking" | "followUps"> & {
+export type SavedBtwRecord = Omit<BtwHistoryRecord, "aside" | "title" | "thinking" | "followUps"> & {
 	followUps?: readonly SavedBtwTurn[];
 };
 
-/** `record` without what only the TUI shows: its `title` heading and its turns' thinking. */
+/** `record` without sidecar metadata or ephemeral thinking. */
 export function savedBtwRecord(record: BtwHistoryRecord): SavedBtwRecord {
-	const { title: _title, thinking: _thinking, followUps, ...saved } = record;
+	const { aside: _aside, title: _title, thinking: _thinking, followUps, ...saved } = record;
 	if (!followUps) return saved;
 	return { ...saved, followUps: followUps.map(({ thinking: _turnThinking, ...turn }) => turn) };
 }
@@ -80,9 +80,13 @@ function recordFileName(id: string): string {
 	return `entry-${id}.json`;
 }
 
-/** Older builds only read `.json` names, so the title sidecar never breaks their history. */
 function titleFileName(id: string): string {
 	return `entry-${id}.title`;
+}
+
+/** Presence marks an aside without changing the JSON shared with older builds and RPC. */
+function asideFileName(id: string): string {
+	return `entry-${id}.aside`;
 }
 
 interface StoredRecord {
@@ -165,21 +169,27 @@ export class BtwHistoryStore {
 			if (isEnoent(error)) return store;
 			throw error;
 		}
-		// Only titled topics have a sidecar; skip the lookup for the rest.
-		const titleNames = new Set(names.filter(name => name.endsWith(".title")));
+		const sidecars = new Set(names.filter(name => name.endsWith(".title") || name.endsWith(".aside")));
 		for (const name of names.sort()) {
 			if (!name.endsWith(".json")) continue;
 			const stored = await readRecord(path.join(store.#directory, name));
 			if (!stored) continue;
-			const titleName = titleFileName(stored.record.id);
-			const title = titleNames.has(titleName) ? await readTitle(path.join(store.#directory, titleName)) : undefined;
+			const { id } = stored.record;
+			const titleName = titleFileName(id);
+			const title = sidecars.has(titleName) ? await readTitle(path.join(store.#directory, titleName)) : undefined;
+			const aside = sidecars.has(asideFileName(id));
 			// Recovery is only a view. CAS must compare the original disk bytes,
 			// and the live writer's lease prevents a recovered view stealing a turn.
 			store.#records.set(
-				stored.record.id,
-				snapshotRecord(title === undefined ? stored.record : { ...stored.record, title }, true),
+				id,
+				snapshotRecord(
+					aside || title !== undefined
+						? { ...stored.record, ...(aside ? { aside: true } : {}), ...(title !== undefined ? { title } : {}) }
+						: stored.record,
+					true,
+				),
 			);
-			store.#revisions.set(stored.record.id, stored.revision);
+			store.#revisions.set(id, stored.revision);
 		}
 		store.#refreshSnapshot();
 		return store;
@@ -201,7 +211,7 @@ export class BtwHistoryStore {
 	async #upsert(record: BtwHistoryRecord, retry: boolean): Promise<void> {
 		if (this.#writeError && !retry) throw this.#writeError;
 		// Capture before yielding: callers may keep mutating their streaming record.
-		const { title } = record;
+		const { aside, title } = record;
 		const saved = parseRecord(savedBtwRecord(record));
 		const snapshot = snapshotRecord(record);
 		if (this.#directory === undefined) {
@@ -231,11 +241,14 @@ export class BtwHistoryStore {
 				throw new BtwHistoryConflictError(snapshot.id);
 			}
 			if (!stored) {
-				// The title never changes, so it is written once, before the record is
-				// visible; a stale sidecar from a vanished record must not title a new one.
+				// Immutable topic metadata must be ready before the JSON becomes visible.
+				// Clear leftovers from a vanished topic before reusing its id.
 				const titlePath = path.join(directory, titleFileName(snapshot.id));
 				if (title === undefined) await fs.rm(titlePath, { force: true });
 				else await writeFileAtomically(titlePath, title);
+				const asidePath = path.join(directory, asideFileName(snapshot.id));
+				if (aside) await writeFileAtomically(asidePath, "");
+				else await fs.rm(asidePath, { force: true });
 			}
 			await writeFileAtomically(filePath, content);
 			this.#revisions.set(snapshot.id, new Bun.CryptoHasher("sha256").update(content).digest("hex"));

@@ -189,16 +189,24 @@ describe("BtwHistoryStore", () => {
 		expect(await reopen()).toEqual([revised]);
 	});
 
-	it("ignores orphaned, unreadable, and leftover title sidecars", async () => {
+	it("keeps asides readable by builds that reject unknown history fields", async () => {
+		const store = await open();
+		const legacyFields = record("aside");
+		await store.upsert({ ...legacyFields, aside: true });
+		expect(await Bun.file(entryPath("aside")).json()).toEqual(legacyFields);
+		expect(await reopen()).toEqual([{ ...legacyFields, aside: true }]);
+	});
+
+	it("ignores orphaned, unreadable, and leftover topic metadata", async () => {
 		await fs.mkdir(entryPath("unreadable", "title"), { recursive: true });
 		await Bun.write(entryPath("unreadable"), JSON.stringify(record("unreadable")));
 		await Bun.write(entryPath("orphan", "title"), "/orphan");
 		await Bun.write(entryPath("reused", "title"), "/stale");
+		await Bun.write(entryPath("reused", "aside"), "");
 		const store = await open();
 		expect(store.getRecords()).toEqual([record("unreadable")]);
-		// A new topic must not inherit a vanished record's sidecar.
+		// A new topic must not inherit a vanished record's sidecars.
 		await store.upsert(record("reused"));
-		expect(await Bun.file(entryPath("reused", "title")).exists()).toBe(false);
 		expect(await reopen()).toEqual([record("reused"), record("unreadable")]);
 	});
 

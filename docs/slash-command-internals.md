@@ -372,10 +372,10 @@ than a byte-for-byte native provider transcript.
 - A block splits out only while the answer streams or once its tag is closed: an unclosed
   block in a finished answer stays plain text. The last opener that has a closing tag,
   paired with the first close after it, is the block. Only answers from the current run
-  that were asked with `btw.inject` on can be sent, once each: in history, the latest
-  turn's block shows pending, sent turns keep their marks, and blocks from earlier turns or
-  runs read as plain text. Side answers about a focused subagent, and collab guests, get
-  neither the instruction nor the block.
+  can be sent, once each: in history, the latest turn's block shows pending, sent turns keep
+  their marks, and blocks from earlier turns or runs read as plain text. `/btw` questions and
+  follow-ups on `/btw` topics get the instruction and the block only with `btw.inject` on, and
+  not about a focused subagent; collab guests never get them.
 - After an inline BTW answer completes, `f` opens that topic's follow-up input
   directly, without requiring `/btw` first. The main editor must be empty and focused.
 - In history, `f` or `Enter` opens a native follow-up input for the selected topic.
@@ -406,8 +406,18 @@ than a byte-for-byte native provider transcript.
   copy answer, copy conversation (every question and answer), branch, stop, opening it in
   history, and fold. After a transcript rebuild or resume, the notes asked on the shown branch come back
   folded, each before the first message newer than it.
+- A follow-up on a mid-turn aside (`steeringTarget: aside`), typed into its card or sent from
+  history while that aside's run still works, is answered like the aside itself: what it asks
+  for steers the agent as soon as its `<inject>` block closes, whatever `btw.inject` says.
 - New questions and follow-ups are refused while any BTW request is running.
   There is no implicit cancellation or queue.
+- Once that run ended, also after a resume, a follow-up on the aside is still asked with the
+  `<inject>` instruction whatever `btw.inject` says, also for a focused subagent. Its block goes to
+  the agent the aside belongs to when the answer ends, and starts a turn if that agent is idle.
+  While a turn-end question or a plan review is open, a branch waits for main, or the session is
+  changing, the block is held and sent afterwards, in order; `app.btw.inject` sends it at once.
+  Only when the agent was stopped or parked, or main was rewound past the question or moved to
+  another session, does it wait for `app.btw.inject`, as a follow-up on a `/btw` topic always does.
 - A refused follow-up submission keeps the draft for retry; repeated Enter while
   submission is pending cannot create duplicate requests.
 

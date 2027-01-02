@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, type Mock, vi } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, type Mock, vi } from "bun:test";
 import { type AssistantMessage, Effort, type ImageContent, type Message } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import * as fs from "node:fs/promises";
@@ -75,6 +75,8 @@ const reply = (text: string): TurnResult => {
 	const message = assistantMessage(text);
 	return { replyText: text, assistantMessage: message, messages: [message] };
 };
+/** A plain message as typed in the composer. */
+const said = (text: string, images?: ImageContent[]): BtwSpanMessage => ({ question: text, images, draft: { text } });
 const answering = (text = "Answer"): Turn => vi.fn(async () => reply(text));
 const hanging = (): Turn => vi.fn(() => Promise.withResolvers<TurnResult>().promise);
 const failing = (): Turn =>
@@ -210,6 +212,7 @@ function makeCtx(session: Session, settings: Readonly<Record<string, unknown>> =
 		showStatus: vi.fn(),
 		showError: vi.fn(),
 		composer: { tabIdle: () => false },
+		hasUnsettledPlanReview: () => false,
 		handleBtwBranch: vi.fn(async () => {}),
 		handleImagePaste: vi.fn(async () => false),
 		handleImagePathPaste: vi.fn(async () => {}),
@@ -427,7 +430,7 @@ describe("BtwController", () => {
 		await drain();
 		const note = noteIn(ctx.shell);
 		note.press("btw-focus");
-		expect(await controller.submitFollowUp("Compare [Image #1]", [picture])).toBe(true);
+		expect(await controller.submitFollowUp(said("Compare [Image #1]", [picture]))).toBe(true);
 		await drain();
 
 		const checkTurns = (role: string) => {
@@ -617,9 +620,9 @@ describe("BtwController", () => {
 		const { ctx, controller, turn } = await ask({ native: true });
 		const note = noteIn(ctx.shell);
 		// Not pointed at the note: nothing to send to.
-		expect(await controller.submitFollowUp("More?")).toBe(false);
+		expect(await controller.submitFollowUp(said("More?"))).toBe(false);
 		note.press("btw-focus");
-		expect(await controller.submitFollowUp("More?")).toBe(true);
+		expect(await controller.submitFollowUp(said("More?"))).toBe(true);
 		await drain();
 
 		expect(turn).toHaveBeenCalledTimes(2);
@@ -655,7 +658,7 @@ describe("BtwController", () => {
 		// Following up in the same note brings new context, which may steer again with every turn.
 		note.press("btw-reply");
 		expect(controller.isFocused()).toBe(true);
-		expect(await controller.submitFollowUp("And then?")).toBe(true);
+		expect(await controller.submitFollowUp(said("And then?"))).toBe(true);
 		await drain();
 		expect(notesIn(ctx.shell)).toHaveLength(1);
 		note.press("btw-steer");
@@ -1132,7 +1135,7 @@ describe("BtwController", () => {
 			const saved = noteIn(ctx.shell);
 			expect(saved.folded).toBe(true);
 			saved.press("btw-reply");
-			expect(await controller.submitFollowUp("Follow up?")).toBe(true);
+			expect(await controller.submitFollowUp(said("Follow up?"))).toBe(true);
 			await waitFor(() => main.turn.mock.calls.length === 1);
 			main.pending.resolve(reply("Follow-up answer"));
 			await drain();
@@ -1492,9 +1495,6 @@ describe("BtwController while working", () => {
 			return parts.find(part => text.includes(part));
 		});
 
-	/** A plain message as typed while main works. */
-	const said = (text: string): BtwSpanMessage => ({ question: text, draft: { text } });
-
 	/** A composer that records what is handed back to it, first in line first. */
 	function fakeComposer() {
 		let rich: RichText = [];
@@ -1552,6 +1552,152 @@ describe("BtwController while working", () => {
 		await drain();
 		// The status answer stays on the side; the block went exactly once.
 		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it("steers main by itself with what a follow-up on the run's aside asks for, in the same card", async () => {
+		const followUp = Promise.withResolvers<TurnResult>();
+		const turn = vi
+			.fn((_args: SpanTurnArgs) => followUp.promise)
+			.mockImplementationOnce(() => Promise.resolve(reply("Local time.")));
+		const prompt = mainPrompt();
+		const session = fakeSession(turn as unknown as Turn, { prompt, isStreaming: true });
+		const ctx = makeCtx(session);
+		setNative(ctx.shell, true);
+		const controller = track(new BtwController(ctx));
+		expect(await controller.askWhileWorking(said("Which date format does the export use?"))).toBe(true);
+		await controller.flush();
+		await drain();
+
+		noteIn(ctx.shell).press("btw-focus");
+		expect(await controller.submitFollowUp(said("Use ISO dates instead."))).toBe(true);
+		await until(() => turn.mock.calls.length === 2);
+		expect(turn.mock.calls[1]![0].history).toHaveLength(2);
+		turn.mock.calls[1]![0].onTextDelta?.("<inject/>");
+		await drain();
+		// Steered before the answer finished streaming.
+		expect(prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates instead."]);
+		consumeQueued(session);
+		followUp.resolve(reply("<inject/>Switching to ISO dates."));
+		await controller.flush();
+		await drain();
+
+		expect(prompt).toHaveBeenCalledTimes(1);
+		expect(controller.canInject()).toBe(false);
+		const card = cardText(ctx, "Which date format");
+		expect(card).toContain("Local time.");
+		expect(card).toContain("Switching to ISO dates.");
+		expect(card).toContain("Passed to the agent");
+	});
+
+	describe("with a follow-up on an answered aside", () => {
+		/** An aside answered "Local time.", under Tern or a plain terminal; later turns wait for the test. */
+		async function answeredAside(native = true) {
+			const turns: PromiseWithResolvers<TurnResult>[] = [];
+			const turn = vi.fn((_args: SpanTurnArgs) => {
+				const next = Promise.withResolvers<TurnResult>();
+				turns.push(next);
+				return next.promise;
+			});
+			const prompt = mainPrompt();
+			const session = fakeSession(turn as unknown as Turn, { prompt, isStreaming: true });
+			const ctx = makeCtx(session);
+			setNative(ctx.shell, native);
+			const controller = track(new BtwController(ctx));
+			const settle = async () => {
+				await controller.flush();
+				await drain();
+			};
+			expect(await controller.askWhileWorking(said("Which date format?"))).toBe(true);
+			turns[0]!.resolve(reply("Local time."));
+			await settle();
+			return { turns, turn, prompt, session, ctx, controller, settle };
+		}
+
+		it("answers a message sent meanwhile after it, in a card of its own", async () => {
+			const { turns, turn, prompt, ctx, controller, settle } = await answeredAside();
+			noteIn(ctx.shell).press("btw-focus");
+			expect(await controller.submitFollowUp(said("Use ISO dates instead."))).toBe(true);
+			expect(await controller.askWhileWorking(said("How is it going?"))).toBe(true);
+			expect(turn).toHaveBeenCalledTimes(2);
+			// Still answering: refused, so the composer keeps the draft.
+			expect(await controller.submitFollowUp(said("And UTC."))).toBe(false);
+
+			turns[1]!.resolve(reply("<inject/>Switching."));
+			await until(() => turn.mock.calls.length === 3);
+			turns[2]!.resolve(reply("Going well."));
+			await settle();
+			expect(prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates instead."]);
+			expect(notesIn(ctx.shell)).toHaveLength(2);
+			const first = notesIn(ctx.shell)[0]!;
+			first.press("btw-expand");
+			expect(first.text()).toContain("Local time.");
+			expect(first.text()).toContain("Switching.");
+			expect(first.text()).not.toContain("Going well.");
+			expect(cardText(ctx, "How is it going?")).toContain("Going well.");
+		});
+
+		it("sends it to main as typed when the run finishes or the side turn fails before deciding", async () => {
+			for (const end of ["finish", "fail"] as const) {
+				const { turns, turn, prompt, ctx, controller, settle } = await answeredAside();
+				noteIn(ctx.shell).press("btw-focus");
+				const draft = { text: "Use ISO dates instead." };
+				expect(await controller.submitFollowUp({ question: "Projected for the model", draft })).toBe(true);
+				if (end === "finish") controller.endWorkingSpan("finished");
+				else turns[1]!.reject(new Error("boom"));
+				await until(() => prompt.mock.calls.length === 1);
+				await settle();
+				expect(prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates instead."]);
+				if (end === "finish") expect(turn.mock.calls[1]![0].signal!.aborted).toBe(true);
+				const note = noteIn(ctx.shell);
+				if (note.folded) note.press("btw-expand");
+				expect(note.text()).toContain("Local time.");
+			}
+		});
+
+		it("gives the draft back when the run ends while the turn is being saved, sending nothing", async () => {
+			const { turn, prompt, ctx, controller, settle } = await answeredAside();
+			noteIn(ctx.shell).press("btw-focus");
+			vi.spyOn(BtwHistoryStore.prototype, "upsert").mockImplementationOnce(async () => {
+				controller.endWorkingSpan("finished");
+			});
+			expect(await controller.submitFollowUp(said("Use ISO dates instead."))).toBe(false);
+			await settle();
+			expect(turn).toHaveBeenCalledTimes(1);
+			expect(prompt).not.toHaveBeenCalled();
+			expect(noteIn(ctx.shell).text()).not.toContain("Not sent");
+		});
+
+		it("waits for the manual send once the run ended", async () => {
+			const { turns, turn, prompt, ctx, controller, settle } = await answeredAside();
+			controller.endWorkingSpan("finished");
+			noteIn(ctx.shell).press("btw-reply");
+			expect(await controller.submitFollowUp(said("Use ISO dates instead."))).toBe(true);
+			await until(() => turn.mock.calls.length === 2);
+			turns[1]!.resolve(reply("Use them.<inject/>"));
+			await settle();
+			expect(prompt).not.toHaveBeenCalled();
+			expect(controller.handleInject()).toBe(true);
+			await until(() => prompt.mock.calls.length === 1);
+			expect(prompt.mock.calls[0]![0]).toBe("Use ISO dates instead.");
+		});
+
+		it("in a plain terminal steers main from the history sheet, answering in a new card", async () => {
+			const { turns, turn, prompt, session, ctx, controller, settle } = await answeredAside(false);
+			await controller.start("");
+			const sheet = historySheet(ctx.shell);
+			sheet.press("f");
+			sheet.paste("Use ISO dates instead.");
+			sheet.press("enter");
+			await until(() => turn.mock.calls.length === 2);
+			turns[1]!.resolve(reply("<inject/>Switching."));
+			await until(() => prompt.mock.calls.length === 1);
+			consumeQueued(session);
+			await settle();
+			expect(prompt.mock.calls[0]![0]).toBe("Use ISO dates instead.");
+			expect(inlineText(ctx.shell)).toBe("");
+			expect(transcriptCards(ctx, "Which date format?")).toHaveLength(1);
+			expect(cardText(ctx, "Use ISO dates instead.")).toContain("Passed to the agent");
+		});
 	});
 
 	it("shows every thinking delta in an aside card, also those of one millisecond", async () => {
@@ -1636,6 +1782,23 @@ describe("BtwController while working", () => {
 			expect(main.prompt).not.toHaveBeenCalled();
 		});
 
+		it("steers the subagent, never main, with a follow-up on its aside", async () => {
+			const { ctx, controller, main, worker, showWorker } = pair();
+			setNative(ctx.shell, true);
+			showWorker();
+			expect(await controller.askWhileWorking(said("which footer?"))).toBe(true);
+			worker.turns[0]!.resolve(reply("The old one."));
+			await controller.flush();
+			await drain();
+			noteIn(ctx.shell).press("btw-focus");
+			expect(await controller.submitFollowUp(said("use the new one"))).toBe(true);
+			await until(() => worker.turns.length === 2);
+			worker.turns[1]!.resolve(reply("<inject/>On it."));
+			await until(() => worker.prompt.mock.calls.length === 1);
+			expect(worker.prompt.mock.calls[0]![0]).toBe("use the new one");
+			expect(main.prompt).not.toHaveBeenCalled();
+		});
+
 		it("sends what is undecided to the subagent when its run finishes, leaving main's aside running", async () => {
 			const { controller, main, worker, showWorker, showMain, endRun } = pair();
 			expect(await controller.askWhileWorking(said("main question"))).toBe(true);
@@ -1649,6 +1812,48 @@ describe("BtwController while working", () => {
 			expect(worker.turn.mock.calls[0]![0].signal!.aborted).toBe(true);
 			expect(main.turn.mock.calls[0]![0].signal!.aborted).toBe(false);
 			expect(main.prompt).not.toHaveBeenCalled();
+		});
+
+		/** The worker's run ended; a follow-up on its aside still answers, and main is back on screen. */
+		async function followUpLeftRunning() {
+			const artifacts = await fs.mkdtemp(path.join(os.tmpdir(), "omp-btw-"));
+			onTestFinished(() => fs.rm(artifacts, { recursive: true, force: true }));
+			const agents = pair(artifacts);
+			const { controller, worker, showWorker, showMain, endRun } = agents;
+			showWorker();
+			expect(await controller.askWhileWorking(said("which date format?"))).toBe(true);
+			worker.turns[0]!.resolve(reply("Plain dates."));
+			await controller.flush();
+			await drain();
+			endRun("stop");
+			const [record] = (await BtwHistoryStore.open(artifacts, "worker-session")).getRecords();
+			expect(await controller.startFollowUp(record!.id, "use ISO dates instead")).toBe(true);
+			showMain();
+			const answer = async () => {
+				worker.turns[1]!.resolve(reply("<inject>Use ISO dates.</inject>Got it."));
+				await drain();
+				await controller.flush();
+				await drain();
+			};
+			return { ...agents, answer };
+		}
+
+		it("passes on a follow-up's request to the subagent after its view was left, once", async () => {
+			const { controller, main, worker, showWorker, answer } = await followUpLeftRunning();
+			await answer();
+			expect(worker.prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates."]);
+			expect(main.prompt).not.toHaveBeenCalled();
+			showWorker();
+			expect(controller.handleInject()).toBe(false);
+		});
+
+		it("keeps a follow-up's request for the manual send when the subagent was parked meanwhile", async () => {
+			const { controller, worker, showWorker, answer } = await followUpLeftRunning();
+			Object.assign(worker.session, { isDisposed: true });
+			await answer();
+			expect(worker.prompt).not.toHaveBeenCalled();
+			showWorker();
+			expect(controller.canInject()).toBe(true);
 		});
 
 		it("leaves undecided messages unsent on their cards when its run is stopped, and the user's draft alone", async () => {
@@ -2261,6 +2466,59 @@ describe("BtwController while working", () => {
 		expect(order(ctx, parts).filter(part => part !== undefined)).toEqual(parts);
 	});
 
+	it("restores a saved aside as an aside that still steers, and a /btw topic as btw, in a fresh Tern session", async () => {
+		await withManager(async manager => {
+			manager.appendMessage({ role: "user", content: "Main task", timestamp: Date.now() });
+			await manager.ensureOnDisk();
+			const session = fakeSession(answering("Saved answer"), { isStreaming: true });
+			const ctx = makeCtx(session);
+			ctx.sessionManager = manager;
+			setNative(ctx.shell, true);
+			const controller = track(new BtwController(ctx));
+
+			expect(await controller.askWhileWorking(said("Mid-run question"))).toBe(true);
+			await controller.flush();
+			await drain();
+			controller.endWorkingSpan("finished");
+			Object.assign(session, { isStreaming: false });
+			expect(cardText(ctx, "Mid-run question").split("\n")[0]).toContain(
+				`${currentTheme().symbols.symbol("btw.aside")} aside`,
+			);
+			expect(await controller.start("Explicit side question")).toBe(true);
+			await drain();
+			await controller.dispose();
+			await manager.flush();
+
+			const prompt = mainPrompt();
+			const resumed = makeCtx(fakeSession(answering("<inject/>"), { prompt, canStartTurn: () => true }), {
+				"btw.inject": false,
+			});
+			resumed.sessionManager = await SessionManager.open(manager.getSessionFile()!);
+			setNative(resumed.shell, true);
+			const restored = new BtwController(resumed);
+			try {
+				await restored.placeNotes();
+
+				expect(cardText(resumed, "Mid-run question").split("\n")[0]).toContain(
+					`${currentTheme().symbols.symbol("btw.aside")} aside`,
+				);
+				expect(cardText(resumed, "Explicit side question").split("\n")[0]).toMatch(/\bbtw\b/);
+				const aside = notesIn(resumed.shell).find(note => note.text().includes("Mid-run question"))!;
+				aside.press("btw-expand");
+				expect(cardText(resumed, "Mid-run question")).toContain("Saved answer");
+
+				expect(await restored.submitFollowUp(said("Use this screenshot", [screenshot]))).toBe(true);
+				await until(() => prompt.mock.calls.length === 1);
+				expect(prompt).toHaveBeenCalledWith(
+					[{ type: "text", text: "Use this screenshot" }, screenshot],
+					expect.anything(),
+				);
+			} finally {
+				await restored.dispose();
+			}
+		});
+	});
+
 	it("restores an aside after its run ended under another agent's transcript, and never places it there", async () => {
 		const pending = Promise.withResolvers<TurnResult>();
 		const turn = vi.fn((_args: SpanTurnArgs) => pending.promise);
@@ -2393,7 +2651,7 @@ describe("BtwController while working", () => {
 		expect(ctx.shell.transcript.blocks()).toHaveLength(0);
 	});
 
-	it("keeps an aside sent after a /btw follow-up on its topic when a rebuild restores the cards (#24926)", async () => {
+	it("keeps an aside sent after a follow-up on its topic when a rebuild restores the cards (#24926)", async () => {
 		const turn = vi
 			.fn((_args: SpanTurnArgs) => Promise.resolve(reply("Next answer.")))
 			.mockImplementationOnce(() => Promise.resolve(reply("First answer.")))
@@ -2413,7 +2671,7 @@ describe("BtwController while working", () => {
 		expect(await controller.askWhileWorking(said("first question"))).toBe(true);
 		await settle(1);
 		notesIn(ctx.shell)[0]!.press("btw-reply");
-		expect(await controller.submitFollowUp("follow-up question")).toBe(true);
+		expect(await controller.submitFollowUp(said("follow-up question"))).toBe(true);
 		await settle(2);
 		expect(await controller.askWhileWorking(said("second question"))).toBe(true);
 		await settle(3);
@@ -2421,7 +2679,7 @@ describe("BtwController while working", () => {
 		await controller.placeNotes();
 		expect(cardText(ctx, "second question")).toContain("Second answer.");
 
-		// The next run's topic replaces the aside's request; the finished /btw one is still behind the stored topic.
+		// The next run's topic replaces the aside's request.
 		controller.endWorkingSpan("finished");
 		expect(await controller.askWhileWorking(said("next run"))).toBe(true);
 		await settle(4);
@@ -2669,6 +2927,233 @@ describe("BtwController while working", () => {
 		expect(second!.folded).toBe(false);
 		second!.press("btw-fold");
 		expect(controller.isFocused()).toBe(false);
+	});
+
+	/** Main idle again after it answered an aside or a `/btw`, whose topic `followUp` continues. */
+	async function answeredCard(kind: "aside" | "btw", answer = "<inject>Use ISO dates.</inject>Switching.") {
+		const gate = { opens: Promise.resolve() };
+		const turn: Turn = vi.fn((_args: TurnArgs) => gate.opens.then(() => reply(answer)));
+		turn.mockImplementationOnce(() => Promise.resolve(reply("Plain dates.")));
+		const prompt = mainPrompt();
+		const session = fakeSession(turn, { prompt, isStreaming: kind === "aside", canStartTurn: () => true });
+		const ctx = makeCtx(session, { "btw.inject": kind === "btw" });
+		setNative(ctx.shell, true);
+		const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omp-btw-"));
+		const manager = SessionManager.create(directory, directory);
+		onTestFinished(async () => {
+			await manager.flush();
+			await fs.rm(directory, { recursive: true, force: true });
+		});
+		manager.appendMessage({ role: "user", content: "Main task", timestamp: 1 });
+		await manager.ensureOnDisk();
+		ctx.sessionManager = manager;
+		const controller = track(new BtwController(ctx));
+		const question = "which date format?";
+		expect(await (kind === "aside" ? controller.askWhileWorking(said(question)) : controller.start(question))).toBe(
+			true,
+		);
+		await controller.flush();
+		await drain();
+		controller.endWorkingSpan("finished");
+		Object.assign(session, { isStreaming: false });
+		const [record] = (await BtwHistoryStore.open(manager.getArtifactsDir()!)).getRecords();
+		const followUp = async () => {
+			expect(await controller.startFollowUp(record!.id, "use ISO dates instead")).toBe(true);
+			await controller.flush();
+			await drain();
+		};
+		return { prompt, session, ctx, manager, controller, record: record!, gate, followUp };
+	}
+
+	it("passes on what a follow-up on an aside asks for after the run ended, once", async () => {
+		const { prompt, controller, followUp } = await answeredCard("aside");
+		await followUp();
+		expect(prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates."]);
+		expect(controller.handleInject()).toBe(false);
+	});
+
+	it("sends nothing for an aside follow-up answered without a block", async () => {
+		const { prompt, followUp } = await answeredCard("aside", "They are year-month-day.");
+		await followUp();
+		expect(prompt).not.toHaveBeenCalled();
+	});
+
+	it("leaves a follow-up's request to the manual send on a /btw topic", async () => {
+		const { prompt, controller, followUp } = await answeredCard("btw");
+		await followUp();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(controller.handleInject()).toBe(true);
+		await until(() => prompt.mock.calls.length === 1);
+	});
+
+	/** Takes over the hold's poll: each call lets every held request look at its agent once more. */
+	function manualPolls(): () => Promise<void> {
+		const waiting: (() => void)[] = [];
+		vi.spyOn(Bun, "sleep").mockImplementation(() => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			waiting.push(resolve);
+			return promise;
+		});
+		return async () => {
+			for (const resolve of waiting.splice(0)) resolve();
+			for (let tick = 0; tick < 50; tick++) await Promise.resolve();
+		};
+	}
+
+	/** Main cannot take a request until the returned function is called. */
+	function block(how: string, ctx: InteractiveModeContext, session: Session): () => void {
+		if (how === "a plan review") {
+			Object.assign(ctx, { hasUnsettledPlanReview: () => true });
+			return () => void Object.assign(ctx, { hasUnsettledPlanReview: () => false });
+		}
+		if (how === "a turn about to start") {
+			Object.assign(session, { canStartTurn: () => false });
+			return () => void Object.assign(session, { canStartTurn: () => true });
+		}
+		const flag = how === "a turn-end question" ? "hasPendingYieldAsk" : "isSessionTransitioning";
+		Object.assign(session, { [flag]: true });
+		return () => void Object.assign(session, { [flag]: false });
+	}
+
+	it.each(["a plan review", "a turn-end question", "a session transition", "a turn about to start"])(
+		"holds an aside follow-up's request during %s, then sends it once",
+		async how => {
+			const { prompt, session, ctx, controller, followUp } = await answeredCard("aside");
+			const poll = manualPolls();
+			const unblock = block(how, ctx, session);
+			await followUp();
+			await poll();
+			expect(prompt).not.toHaveBeenCalled();
+			unblock();
+			await poll();
+			await poll();
+			expect(prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates."]);
+			expect(controller.handleInject()).toBe(false);
+		},
+	);
+
+	it("does not send a held request again after the user sent it by hand", async () => {
+		const { prompt, session, ctx, controller, followUp } = await answeredCard("aside");
+		const poll = manualPolls();
+		const unblock = block("a plan review", ctx, session);
+		await followUp();
+		expect(controller.handleInject()).toBe(true);
+		await until(() => prompt.mock.calls.length === 1);
+		unblock();
+		await poll();
+		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it("sends requests held together in the order they were made", async () => {
+		const { prompt, session, ctx, controller, record, followUp } = await answeredCard("aside");
+		const poll = manualPolls();
+		const unblock = block("a plan review", ctx, session);
+		await followUp();
+		Object.assign(session, { runEphemeralTurn: async () => reply("<inject>Use UTC.</inject>Switching.") });
+		expect(await controller.startFollowUp(record.id, "and use UTC")).toBe(true);
+		await controller.flush();
+		await drain();
+		unblock();
+		await poll();
+		await poll();
+		expect(prompt.mock.calls.map(([text]) => text)).toEqual(["Use ISO dates.", "Use UTC."]);
+	});
+
+	it("leaves a held request to the manual send once main is stopped", async () => {
+		const { prompt, session, ctx, controller, followUp } = await answeredCard("aside");
+		const poll = manualPolls();
+		const unblock = block("a plan review", ctx, session);
+		await followUp();
+		session.emit({ type: "agent_end", messages: [{ ...assistantMessage("Last"), stopReason: "aborted" }] });
+		unblock();
+		await poll();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(controller.handleInject()).toBe(true);
+		await until(() => prompt.mock.calls.length === 1);
+	});
+
+	it.each(["stopped", "rewound"])(
+		"leaves an aside follow-up's request to the manual send when main was %s while it answered",
+		async how => {
+			const { prompt, session, manager, controller, gate, followUp } = await answeredCard("aside");
+			const answer = Promise.withResolvers<void>();
+			gate.opens = answer.promise;
+			await followUp();
+			if (how === "rewound") manager.resetLeaf();
+			else {
+				session.emit({ type: "agent_end", messages: [{ ...assistantMessage("Last"), stopReason: "aborted" }] });
+			}
+			answer.resolve();
+			await controller.flush();
+			await drain();
+			expect(prompt).not.toHaveBeenCalled();
+			expect(controller.handleInject()).toBe(true);
+			await until(() => prompt.mock.calls.length === 1);
+		},
+	);
+
+	it("steers a run begun while an aside follow-up answered", async () => {
+		const { prompt, session, controller, gate, followUp } = await answeredCard("aside");
+		const answer = Promise.withResolvers<void>();
+		gate.opens = answer.promise;
+		await followUp();
+		controller.beginWorkingRun();
+		Object.assign(session, { isStreaming: true });
+		answer.resolve();
+		await until(() => session.queuedMessages.length === 1);
+		await drain();
+		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it("holds an aside follow-up's request while a branch of main waits for it", async () => {
+		const { prompt, session, ctx, controller, record, gate, followUp } = await answeredCard("aside");
+		const state = { busy: true };
+		Object.defineProperty(session, "isBusyForSnapshot", { get: () => state.busy });
+		Object.assign(session, {
+			waitForIdle: async () => {},
+			waitForAdmittedSubmissions: async () => {},
+			waitForRunEnd: async () => {},
+			queuedMessageCount: 0,
+		});
+		Object.assign(ctx, { waitForSubmissionDispatches: async () => {}, hasPendingSubmission: () => false });
+		const answer = Promise.withResolvers<void>();
+		gate.opens = answer.promise;
+		const branching = controller.handleBranch(record);
+		await followUp();
+		state.busy = false;
+		answer.resolve();
+		expect(await branching).toBe(true);
+		expect(prompt).not.toHaveBeenCalled();
+		expect(ctx.handleBtwBranch).toHaveBeenCalledTimes(1);
+	});
+
+	it("sends an aside follow-up's request again from the history sheet when passing it on failed", async () => {
+		const { prompt, ctx, controller } = await answeredCard("aside");
+		setNative(ctx.shell, false);
+		prompt.mockImplementationOnce(async () => {
+			throw new Error("No model selected.");
+		});
+		await controller.start("");
+		const sheet = historySheet(ctx.shell);
+		sheet.press("f");
+		sheet.paste("use ISO dates instead");
+		sheet.press("enter");
+		await waitFor(() => prompt.mock.calls.length === 1);
+		await controller.flush();
+		await drain();
+		sheet.press("alt+i");
+		await waitFor(() => prompt.mock.calls.length === 2);
+	});
+
+	it("offers the manual send again when passing on an aside follow-up fails", async () => {
+		const { prompt, controller, followUp } = await answeredCard("aside");
+		prompt.mockImplementationOnce(async () => {
+			throw new Error("No model selected.");
+		});
+		await followUp();
+		expect(prompt).toHaveBeenCalledTimes(1);
+		expect(controller.handleInject()).toBe(true);
+		await until(() => prompt.mock.calls.length === 2);
 	});
 
 	it("offers no follow-up or copy on the card of a message that never got a side turn", async () => {

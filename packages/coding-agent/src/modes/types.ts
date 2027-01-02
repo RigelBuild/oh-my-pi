@@ -1192,7 +1192,7 @@ export interface InteractiveModeContext {
 	/** The composer talks to a `/btw` note (Tern): plain drafts go to its topic as follow-ups. */
 	readonly isBtwFocused: boolean;
 	/** Sends a draft to the focused `/btw` note's topic; false when no follow-up started. */
-	submitBtwFollowUp(question: string, images?: ImageContent[]): Promise<boolean>;
+	submitBtwFollowUp(message: BtwSpanMessage): Promise<boolean>;
 	/** Optimistically stages a mid-turn aside card immediately on Enter while allowing double-Enter bypass. */
 	stageBtwAside?(message: BtwSpanMessage): BtwAsideStage | undefined;
 	/** Answers a message sent while main works in its run's /btw side conversation; false when none took it. */
@@ -1279,6 +1279,7 @@ export interface InteractiveModeContext {
 	handlePlanApproval(details: PlanApprovalDetails): Promise<void>;
 	resolvePlanReview(reviewId: string, choice: PlanReviewChoice, input?: { feedback?: string; role?: string }): boolean;
 	getPendingPlanReview(): PlanReviewRequestedEvent | undefined;
+	hasUnsettledPlanReview(): boolean;
 	openPlanReview(options?: { fromExtension?: boolean }): Promise<boolean>;
 	readonly sessionModes: ExtensionSessionModes;
 
